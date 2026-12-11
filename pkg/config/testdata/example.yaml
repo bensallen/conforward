@@ -1,0 +1,77 @@
+instance: cf-${HOSTNAME}
+
+shard:
+  index: 0
+  count: 2
+  members: [cf1.example:2222, cf2.example:2222]
+
+defaults:
+  reconnect: { min: 2s, max: 10m }
+  ssh:
+    known_hosts: /var/lib/conforward/known_hosts
+    host_key_check: strict   # strict | tofu | off
+
+bmc_groups:
+  - nodes: "node[0001-0004]"
+    bmc: "{{.Host}}-bmc"
+    protocol: ssh
+    ssh:
+      user: root
+      auth:
+        password: { credential: openbmc-root }
+  - nodes: "node[0003-0004]"
+    protocol: websocket
+    bmc: "{{.Short}}.mgmt.example"
+    websocket:
+      auth:
+        client_cert: /etc/conforward/tls/bmc-client.crt
+        client_key: { credential: bmc-client-key }
+      tls:
+        ca_file: /etc/conforward/tls/bmc-ca.pem
+  - nodes: "x1000c0s[0-1]b0n[0-1]"
+    host_regex: '^(?P<bmc>.+b\d+)(?P<node>n\d+)$'
+    bmc: "{{.Cap.bmc}}"
+    ssh:
+      port: 22
+      user: "{{.Cap.node}}"
+      auth: { key_file: /etc/conforward/keys/bmc_ed25519 }
+  - nodes: "login[01-02]"
+    bmc: "{{.Host}}-ipmi"
+    protocol: ipmi
+    ipmi:
+      user: ADMIN
+      password: { file: "/etc/conforward/creds/{{.Host}}" }
+      cipher_suite: auto
+      steal: true
+
+bmc_overrides:
+  node0002: { bmc: 10.1.2.2 }
+  login02: { enabled: false }
+
+bmc_limits:
+  default: { max_sessions: 0, login_interval: 0s }
+  "x1000c0s[0-1]b0": { max_sessions: 4, login_interval: 500ms }
+
+sinks:
+  file:
+    enabled: true
+    path: "{{prefix 7 .Host}}/{{.Host}}/{{.Year}}/{{.Host}}-{{.Date}}.log"
+    retention: { max_files: 30, max_age: 90d, max_total_size: 2GiB }
+  kafka:
+    enabled: true
+    brokers: [kafka1:9093]
+    client_id: conforward-${HOSTNAME}
+    tls: { ca_file: /etc/pki/tls/certs/ca.pem }
+    sasl:
+      mechanism: SCRAM-SHA-512
+      username: conforward
+      password: { credential: kafka-password }
+
+console:
+  trusted_user_ca_keys: /etc/conforward/user_ca.pub
+  policy:
+    - { nodes: "*", groups: [hpc-admins], access: rw }
+    - { nodes: "login[01-02]", users: [alice], access: rw }
+
+admin:
+  groups: [hpc-admins]

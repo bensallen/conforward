@@ -1,0 +1,250 @@
+// Package config loads and validates the conforwardd YAML configuration and
+// resolves it into per-node collector settings.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/bensallen/conforward/pkg/secret"
+)
+
+// Config is the top-level configuration file.
+type Config struct {
+	// Instance names this daemon in Kafka headers and logs. Defaults to the
+	// host name.
+	Instance string `yaml:"instance"`
+	// AllowPlaintextSecrets permits inline secret strings.
+	AllowPlaintextSecrets bool `yaml:"allow_plaintext_secrets"`
+
+	Shard        *Shard              `yaml:"shard"`
+	Defaults     Settings            `yaml:"defaults"`
+	BMCGroups    []Group             `yaml:"bmc_groups"`
+	BMCOverrides map[string]Settings `yaml:"bmc_overrides"`
+	BMCLimits    map[string]Limit    `yaml:"bmc_limits"`
+	Sinks        Sinks               `yaml:"sinks"`
+	Console      Console             `yaml:"console"`
+	Admin        Admin               `yaml:"admin"`
+	Metrics      Metrics             `yaml:"metrics"`
+
+	nodes  []Node
+	limits limitTable
+}
+
+// Group applies Settings to the nodes in a nodeset.
+type Group struct {
+	Nodes    string `yaml:"nodes"`
+	Settings `yaml:",inline"`
+}
+
+// Shard is a static shard assignment.
+type Shard struct {
+	Index   int      `yaml:"index"`
+	Count   int      `yaml:"count"`
+	Members []string `yaml:"members"`
+}
+
+// Limit applies to every console on one BMC.
+type Limit struct {
+	MaxSessions   int      `yaml:"max_sessions"`
+	LoginInterval Duration `yaml:"login_interval"`
+}
+
+// Sinks configures output destinations.
+type Sinks struct {
+	File  FileSink  `yaml:"file"`
+	Kafka KafkaSink `yaml:"kafka"`
+}
+
+// FileSink configures the file sink.
+type FileSink struct {
+	Enabled     bool   `yaml:"enabled"`
+	Root        string `yaml:"root"`
+	Path        string `yaml:"path"`
+	Timestamps  string `yaml:"timestamps"`
+	TimestampTZ string `yaml:"timestamp_tz"`
+	Rotate      struct {
+		MaxSize  Size     `yaml:"max_size"`
+		Interval Duration `yaml:"interval"`
+	} `yaml:"rotate"`
+	Compress  string `yaml:"compress"`
+	Retention struct {
+		MaxFiles     int      `yaml:"max_files"`
+		MaxAge       Duration `yaml:"max_age"`
+		MaxTotalSize Size     `yaml:"max_total_size"`
+	} `yaml:"retention"`
+	OpenFiles int `yaml:"open_files"`
+	// FlushMaxDelay is how long a compressed console's output may wait to
+	// fill a frame. Unset means 30s; 0 writes every second.
+	FlushMaxDelay *Duration `yaml:"flush_max_delay"`
+}
+
+// KafkaSink configures the Kafka producer.
+type KafkaSink struct {
+	Enabled          bool       `yaml:"enabled"`
+	Brokers          []string   `yaml:"brokers"`
+	Topic            string     `yaml:"topic"`
+	ClientID         string     `yaml:"client_id"`
+	TLS              *ClientTLS `yaml:"tls"`
+	SASL             *SASL      `yaml:"sasl"`
+	Compression      string     `yaml:"compression"`
+	Linger           Duration   `yaml:"linger"`
+	MaxBufferedBytes Size       `yaml:"max_buffered_bytes"`
+}
+
+// ClientTLS configures an outbound TLS connection.
+type ClientTLS struct {
+	CAFile             string     `yaml:"ca_file"`
+	CertFile           string     `yaml:"cert_file"`
+	KeyFile            secret.Ref `yaml:"key_file"`
+	InsecureSkipVerify bool       `yaml:"insecure_skip_verify"`
+}
+
+// SASL configures Kafka authentication.
+type SASL struct {
+	Mechanism string     `yaml:"mechanism"`
+	Username  string     `yaml:"username"`
+	Password  secret.Ref `yaml:"password"`
+	Token     secret.Ref `yaml:"token"`
+	GSSAPI    struct {
+		Realm       string `yaml:"realm"`
+		Keytab      string `yaml:"keytab"`
+		KRB5Conf    string `yaml:"krb5_conf"`
+		ServiceName string `yaml:"service_name"`
+	} `yaml:"gssapi"`
+}
+
+// Console configures the interactive SSH frontend.
+type Console struct {
+	Mode                  string       `yaml:"mode"`
+	Listen                string       `yaml:"listen"`
+	HostKey               string       `yaml:"host_key"`
+	TrustedUserCAKeys     string       `yaml:"trusted_user_ca_keys"`
+	AuthorizedKeysFile    string       `yaml:"authorized_keys_file"`
+	AuthorizedKeysCommand string       `yaml:"authorized_keys_command"`
+	Scrollback            Size         `yaml:"scrollback"`
+	RWExclusive           bool         `yaml:"rw_exclusive"`
+	MaxChannelsPerConn    int          `yaml:"max_channels_per_conn"`
+	MaxChannelsPerUser    int          `yaml:"max_channels_per_user"`
+	Policy                []PolicyRule `yaml:"policy"`
+}
+
+// PolicyRule grants access to nodes for users or groups.
+type PolicyRule struct {
+	Nodes  string   `yaml:"nodes"`
+	Users  []string `yaml:"users"`
+	Groups []string `yaml:"groups"`
+	Access string   `yaml:"access"`
+}
+
+// Admin lists who may run admin commands.
+type Admin struct {
+	Users  []string `yaml:"users"`
+	Groups []string `yaml:"groups"`
+}
+
+// Metrics configures the Prometheus and pprof listener.
+type Metrics struct {
+	Listen string     `yaml:"listen"`
+	PProf  bool       `yaml:"pprof"`
+	TLS    *ServerTLS `yaml:"tls"`
+}
+
+// ServerTLS configures an inbound TLS listener.
+type ServerTLS struct {
+	CertFile string     `yaml:"cert_file"`
+	KeyFile  secret.Ref `yaml:"key_file"`
+	ClientCA string     `yaml:"client_ca"`
+}
+
+// Load reads and validates the config file at path.
+func Load(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	c, err := Parse(b)
+	if err != nil {
+		return nil, fmt.Errorf("config: %s: %w", path, err)
+	}
+	return c, nil
+}
+
+var hostname = os.Hostname
+
+// Parse decodes, defaults, validates, and resolves a config. Unknown keys
+// are errors.
+func Parse(b []byte) (*Config, error) {
+	c := &Config{}
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(c); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	c.applyDefaults()
+	if err := c.validate(); err != nil {
+		return nil, err
+	}
+	if err := c.resolve(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *Config) applyDefaults() {
+	host, err := hostname()
+	if err != nil {
+		host = "localhost"
+	}
+	expandHost := func(s string) string { return strings.ReplaceAll(s, "${HOSTNAME}", host) }
+	c.Instance = expandHost(c.Instance)
+	if c.Instance == "" {
+		c.Instance = host
+	}
+
+	f := &c.Sinks.File
+	setDefault(&f.Root, "/var/log/conforward")
+	setDefault(&f.Path, "{{.Host}}/{{.Year}}/{{.Month}}/{{.Host}}-{{.Date}}.log")
+	setDefault(&f.Timestamps, "rfc3339")
+	setDefault(&f.TimestampTZ, "utc")
+	setDefault(&f.Compress, "zstd")
+	setDefault(&f.Rotate.MaxSize, 64<<20)
+	setDefault(&f.OpenFiles, 4096)
+	if f.FlushMaxDelay == nil {
+		f.FlushMaxDelay = ptr(Duration(30e9))
+	}
+
+	k := &c.Sinks.Kafka
+	setDefault(&k.Topic, "conforward.console")
+	k.ClientID = expandHost(k.ClientID)
+	setDefault(&k.ClientID, "conforward-"+host)
+	setDefault(&k.Compression, "zstd")
+	setDefault(&k.Linger, Duration(50e6))
+	setDefault(&k.MaxBufferedBytes, 1<<30)
+	if k.SASL != nil {
+		setDefault(&k.SASL.GSSAPI.ServiceName, "kafka")
+	}
+
+	cs := &c.Console
+	setDefault(&cs.Mode, "rw")
+	setDefault(&cs.Listen, ":2222")
+	setDefault(&cs.HostKey, "/var/lib/conforward/ssh_host_ed25519_key")
+	setDefault(&cs.Scrollback, 64<<10)
+	setDefault(&cs.MaxChannelsPerConn, 64)
+	setDefault(&cs.MaxChannelsPerUser, 256)
+
+	setDefault(&c.Metrics.Listen, "127.0.0.1:9180")
+}
+
+func setDefault[T comparable](p *T, v T) {
+	var zero T
+	if *p == zero {
+		*p = v
+	}
+}
