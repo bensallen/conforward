@@ -448,6 +448,11 @@ sinks:
     max_buffered_bytes: 1GiB
 ```
 
+Testing: unit tests run against franz-go's in-process `kfake` broker,
+including SASL and TLS. Integration tests (build tag `kafka`) run against
+the `apache/kafka` image (KRaft) in podman, and use its CLI tools to
+cross-check what the sink wrote.
+
 ## Configuration (BMC side)
 
 Groups give defaults, and nodes inherit by nodeset match. Later matches
@@ -545,6 +550,61 @@ bmc_limits:
   default: { max_sessions: 0, login_interval: 0s }   # 0 = unlimited / no pacing
   # "chassis01-bmc": { max_sessions: 4, login_interval: 500ms }
 ```
+
+### Shared inventory (proposed)
+
+Per-node BMC settings move out of `conforward.yaml` and into a shared,
+phoenix-compatible inventory read through
+`github.com/bensallen/node_inventory` (see its DESIGN.md). `bmc_groups`,
+`bmc_overrides`, `host_regex`, and the `text/template` funcs are
+replaced by inventory entries and Jinja values. `conforward.yaml` keeps
+the service settings: listeners, shard, sinks, Kafka, policy, admin, and
+`bmc_limits`.
+
+```yaml
+# conforward.yaml
+inventory: /etc/phoenix
+collect: '@compute,@login'      # nodeset; @groups come from groups.yaml
+```
+
+conforward reads two parts of each collected node, both strictly:
+
+- The shared BMC keys `bmc`, `bmcuser`, `bmcpassword`. `bmcpassword` may
+  be a plain string (still readable by phoenix; needs
+  `allow_plaintext_secrets: true`) or a secret ref.
+- Its own `conforward:` section, with the same fields as a `bmc_groups`
+  entry today minus `nodes`/`bmc`/`host_regex`. Its `user`/`password`
+  default to `bmcuser`/`bmcpassword`. (phoenix already uses top-level
+  `console:` for the kernel console string, so that name is taken.)
+
+```yaml
+# nodes.yaml
+'@compute':
+  bmc: '{{ name }}-bmc'
+  bmcuser: root
+  bmcpassword: { credential: openbmc-root }
+  conforward:
+    protocol: ssh
+    ssh: { port: 2200, host_key_check: tofu }
+'x1000c0s[0-1]b0n[0-1]':
+  bmc: '{{ name | regex_replace("n\\d+$", "") }}'
+  conforward:
+    ssh: { user: 'n{{ nodenums[-1] }}', auth: { key_file: /etc/conforward/keys/bmc_ed25519 } }
+node0002:
+  bmc: 10.1.2.2
+login02:
+  conforward: { enabled: false }
+```
+
+The file sink `path` switches to Jinja too, with the node's inventory
+values plus `year`, `month`, `day`, `hour`, `date`:
+`{{ name }}/{{ year }}/{{ month }}/{{ name }}-{{ date }}`, and
+`{{ name[:7] }}` replaces `prefix`. Reload re-reads the inventory along
+with `conforward.yaml`. Missing inventory files, template errors, or
+unknown keys under `conforward:` fail the reload like any config error.
+
+Not decided: whether a stand-alone mode without an inventory directory
+stays (`bmc_groups` as today), or a minimal `nodes.yaml` is required.
 
 ### Config rules (implemented in `pkg/config`)
 
