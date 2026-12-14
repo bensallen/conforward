@@ -196,12 +196,12 @@ func glob(p, s string) bool {
 	star, mark := -1, 0
 	for sx < len(s) {
 		switch {
-		case px < len(p) && (p[px] == '?' || p[px] == s[sx]):
-			px++
-			sx++
 		case px < len(p) && p[px] == '*':
 			star, mark = px, sx
 			px++
+		case px < len(p) && (p[px] == '?' || p[px] == s[sx]):
+			px++
+			sx++
 		case star >= 0:
 			px = star + 1
 			mark++

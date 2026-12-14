@@ -32,7 +32,7 @@ func conn(user, ip string) meta {
 	return meta{user, &net.TCPAddr{IP: net.ParseIP(ip), Port: 40000}}
 }
 
-func newSigner(t *testing.T) ssh.Signer {
+func newSigner(t testing.TB) ssh.Signer {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -49,7 +49,7 @@ func authLine(k ssh.PublicKey) string {
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))
 }
 
-func writeFile(t *testing.T, path, s string, mode os.FileMode) string {
+func writeFile(t testing.TB, path, s string, mode os.FileMode) string {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(s), mode); err != nil {
 		t.Fatal(err)

@@ -134,7 +134,7 @@ func (u users) auth(conn ssh.ConnMetadata, _ ssh.PublicKey) (*ssh.Permissions, e
 }
 
 type harness struct {
-	t       *testing.T
+	t       testing.TB
 	srv     *Server
 	backend *fakeBackend
 	addr    string
@@ -155,12 +155,12 @@ func defaultPolicy() *authz.Policy {
 	return authz.New(authz.RW, rules(), authz.Admin{Groups: []string{"admins"}})
 }
 
-func newHarness(t *testing.T, mod func(*Config)) *harness {
+func newHarness(t testing.TB, mod func(*Config)) *harness {
 	t.Helper()
 	return newTunedHarness(t, mod, nil)
 }
 
-func newTunedHarness(t *testing.T, mod func(*Config), tune func(*Server)) *harness {
+func newTunedHarness(t testing.TB, mod func(*Config), tune func(*Server)) *harness {
 	t.Helper()
 	b := &fakeBackend{
 		consoles: map[string]*fakeConsole{"node0001": newConsole(), "node0002": newConsole(), "node0003": newConsole()},
@@ -259,7 +259,7 @@ func (h *harness) run(user, cmd string) result {
 
 // live is an exec or library channel being read concurrently.
 type live struct {
-	t      *testing.T
+	t      testing.TB
 	stdin  io.WriteCloser
 	close  func()
 	req    func(name string, payload []byte) bool
@@ -403,7 +403,7 @@ func (h *harness) open(c *ssh.Client, cmd wire.Command) (*live, error) {
 	return l, nil
 }
 
-func waitFor(t *testing.T, what string, cond func() bool) {
+func waitFor(t testing.TB, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for !cond() {

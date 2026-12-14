@@ -142,6 +142,8 @@ func TestGlob(t *testing.T) {
 		{"a*b*c", "axcxxb", false},
 		{"?", "", false},
 		{"a?", "ab", true},
+		{"*?", "*", true},
+		{"a*", "a*", true},
 	}
 	for _, tt := range tests {
 		if got := glob(tt.p, tt.s); got != tt.want {
