@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bensallen/conforward/pkg/secret"
+	"github.com/bensallen/node_inventory/secret"
 )
 
 func init() {
@@ -28,6 +28,8 @@ func TestLoadExample(t *testing.T) {
 		t.Fatalf("instance %q client_id %q", c.Instance, c.Sinks.Kafka.ClientID)
 	}
 	want := []Node{
+		{Name: "login01", BMC: "login01-ipmi", Protocol: ProtocolIPMI, ReconnectMin: 2 * time.Second, ReconnectMax: 10 * time.Minute,
+			IPMI: &IPMI{Port: 623, User: "ADMIN", Password: secret.Ref{File: "/etc/conforward/creds/login01"}, CipherSuite: -1, Steal: true}},
 		{Name: "node0001", BMC: "node0001-bmc", Protocol: ProtocolSSH, ReconnectMin: 2 * time.Second, ReconnectMax: 10 * time.Minute,
 			SSH: &SSH{Port: 2200, User: "root", Password: secret.Ref{Credential: "openbmc-root"}, KnownHosts: "/var/lib/conforward/known_hosts", HostKeyCheck: "strict", TOFUFile: tofuFile}},
 		{Name: "node0002", BMC: "10.1.2.2", Protocol: ProtocolSSH, ReconnectMin: 2 * time.Second, ReconnectMax: 10 * time.Minute,
@@ -43,8 +45,6 @@ func TestLoadExample(t *testing.T) {
 		want = append(want, Node{Name: n, BMC: n[:len(n)-2], Protocol: ProtocolSSH, ReconnectMin: 2 * time.Second, ReconnectMax: 10 * time.Minute,
 			SSH: &SSH{Port: 22, User: n[len(n)-2:], KeyFile: "/etc/conforward/keys/bmc_ed25519", KnownHosts: "/var/lib/conforward/known_hosts", HostKeyCheck: "strict", TOFUFile: tofuFile}})
 	}
-	want = append(want, Node{Name: "login01", BMC: "login01-ipmi", Protocol: ProtocolIPMI, ReconnectMin: 2 * time.Second, ReconnectMax: 10 * time.Minute,
-		IPMI: &IPMI{Port: 623, User: "ADMIN", Password: secret.Ref{File: "/etc/conforward/creds/login01"}, CipherSuite: -1, Steal: true}})
 
 	got := c.Nodes()
 	if len(got) != len(want) {
@@ -67,6 +67,16 @@ func TestLoadExample(t *testing.T) {
 	if f.Retention.MaxAge.D() != 90*24*time.Hour || f.Retention.MaxTotalSize != 2<<30 || f.Timestamps != "rfc3339" || f.Root != "/var/log/conforward" || f.FlushMaxDelay.D() != 30*time.Second {
 		t.Errorf("file sink = %+v", f)
 	}
+	path, err := c.FilePath("x1000c0s0b0n1")(map[string]any{"year": "2026", "date": "2026-12-11"})
+	if err != nil || path != "x1000c0/x1000c0s0b0n1/2026/x1000c0s0b0n1-2026-12-11.log" {
+		t.Errorf("FilePath = %q, %v", path, err)
+	}
+	if _, err := c.FilePath("nope")(nil); err == nil {
+		t.Error("FilePath of unknown node succeeded")
+	}
+	if c.Inv() == nil {
+		t.Error("Inv is nil")
+	}
 	if c.Console.Mode != "rw" || c.Console.Listen != ":2222" || c.Metrics.Listen != "127.0.0.1:9180" || c.Sinks.Kafka.SASL.GSSAPI.ServiceName != "kafka" {
 		t.Errorf("defaults: console %+v metrics %+v", c.Console, c.Metrics)
 	}
@@ -85,19 +95,56 @@ func TestLoadErrors(t *testing.T) {
 	}
 }
 
+// parseT parses cfg with an inventory holding nodes. It adds the base
+// console setting and collect: n1 unless cfg sets them.
+func parseT(t *testing.T, cfg, nodes string) (*Config, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "nodes.yaml"), []byte(nodes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cfg, "console:") {
+		cfg = base + cfg
+	}
+	if !strings.Contains(cfg, "collect:") {
+		cfg += "\ncollect: n1"
+	}
+	if !strings.Contains(cfg, "inventory:") {
+		cfg += "\ninventory: " + dir
+	}
+	return Parse([]byte(cfg))
+}
+
 func TestEmptyAndHostnameFallback(t *testing.T) {
 	old := hostname
 	hostname = func() (string, error) { return "", errors.New("no") }
 	defer func() { hostname = old }()
-	c, err := Parse([]byte("console: {mode: off}\n"))
+	c, err := parseT(t, "", "n1: {conforward: {enabled: false}}")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Instance != "localhost" || len(c.Nodes()) != 0 {
 		t.Fatalf("instance %q nodes %d", c.Instance, len(c.Nodes()))
 	}
-	if _, err := Parse(nil); err == nil {
-		t.Fatal("empty config should need console auth or mode: off")
+	if _, err := Parse(nil); err == nil || !strings.Contains(err.Error(), "inventory and collect are required") {
+		t.Fatalf("empty config: %v", err)
+	}
+}
+
+func TestRelativeInventory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "inv"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "inv", "nodes.yaml"), []byte("n1: {conforward: {enabled: false}}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "c.yaml")
+	if err := os.WriteFile(p, []byte(base+"inventory: inv\ncollect: n1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -122,7 +169,7 @@ func TestParseErrors(t *testing.T) {
 		{"timestamps", "sinks: {file: {timestamps: epoch}}", "sinks.file.timestamps"},
 		{"tz", "sinks: {file: {timestamp_tz: mars}}", "timestamp_tz"},
 		{"compress", "sinks: {file: {compress: lzma}}", "sinks.file.compress"},
-		{"file path", "sinks: {file: {path: '{{.Host'}}", "sinks.file.path"},
+		{"file path", "sinks: {file: {path: '{{ name '}}", "sinks.file.path"},
 		{"file negative", "sinks: {file: {retention: {max_files: -1}}}", "must not be negative"},
 		{"flush delay negative", "sinks: {file: {flush_max_delay: -1s}}", "flush_max_delay"},
 		{"kafka brokers", "sinks: {kafka: {enabled: true}}", "brokers: required"},
@@ -139,50 +186,17 @@ func TestParseErrors(t *testing.T) {
 		{"policy access", "console: {mode: rw, authorized_keys_file: /a, policy: [{nodes: '*', users: [a], access: admin}]}", "access"},
 		{"policy who", "console: {mode: rw, authorized_keys_file: /a, policy: [{nodes: '*', access: ro}]}", "needs users or groups"},
 		{"policy nodes", "console: {mode: rw, authorized_keys_file: /a, policy: [{nodes: 'n[1-', users: [a], access: ro}]}", "policy[0]"},
+		{"policy group", "console: {mode: rw, authorized_keys_file: /a, policy: [{nodes: '@nope', users: [a], access: ro}]}", "policy[0]"},
 		{"metrics tls", "metrics: {tls: {cert_file: /c}}", "metrics.tls"},
 		{"metrics tls plain", "metrics: {tls: {cert_file: /c, key_file: x}}", "allow_plaintext_secrets"},
-		{"group nodeset", "bmc_groups: [{nodes: 'n[1-'}]", "bmc_groups[0]"},
-		{"group empty nodeset", "bmc_groups: [{nodes: ' , '}]", "is empty"},
-		{"override nodeset", sshOK + "bmc_groups: [{nodes: n1, bmc: b}]\nbmc_overrides: {'n[1-': {}}", "bmc_overrides"},
-		{"override unknown node", sshOK + "bmc_groups: [{nodes: n1, bmc: b}]\nbmc_overrides: {n2: {}}", "not in any bmc_groups"},
-		{"override overlap", sshOK + "bmc_groups: [{nodes: 'n[1-2]', bmc: b}]\nbmc_overrides: {'n[1-2]': {}, n1: {}}", "is in both"},
-		{"limits nodeset", sshOK + "bmc_groups: [{nodes: n1, bmc: b}]\nbmc_limits: {'b[1-': {}}", "bmc_limits"},
-		{"no bmc", sshOK + "bmc_groups: [{nodes: n1}]", "bmc is not set"},
-		{"bad regex", sshOK + "bmc_groups: [{nodes: n1, bmc: b, host_regex: '('}]", "host_regex"},
-		{"regex no match", sshOK + "bmc_groups: [{nodes: n1, bmc: b, host_regex: '^x$'}]", "does not match"},
-		{"bad bmc template", sshOK + "bmc_groups: [{nodes: n1, bmc: '{{.Nope}}'}]", "node n1"},
-		{"bad bmc parse", sshOK + "bmc_groups: [{nodes: n1, bmc: '{{'}]", "node n1"},
-		{"reconnect order", sshOK + "bmc_groups: [{nodes: n1, bmc: b, reconnect: {min: 5s, max: 1s}}]", "min <= max"},
-		{"protocol", sshOK + "bmc_groups: [{nodes: n1, bmc: b, protocol: telnet}]", "unknown protocol"},
-		{"ssh user template", sshOK + "bmc_groups: [{nodes: n1, bmc: b, ssh: {user: '{{.Cap.x}}'}}]", "map has no entry"},
-		{"ssh secret template", sshOK + "bmc_groups: [{nodes: n1, bmc: b, ssh: {auth: {password: {file: '{{.Cap.x}}'}}}}]", "map has no entry"},
-		{"ssh port", sshOK + "bmc_groups: [{nodes: n1, bmc: b, ssh: {port: 0}}]", "ssh.port"},
-		{"ssh user", "defaults: {ssh: {known_hosts: /kh, auth: {key_file: /k}}}\nbmc_groups: [{nodes: n1, bmc: b}]", "ssh.user is required"},
-		{"ssh auth", "defaults: {ssh: {user: u, known_hosts: /kh}}\nbmc_groups: [{nodes: n1, bmc: b}]", "ssh.auth"},
-		{"ssh plain", "defaults: {ssh: {user: u, known_hosts: /kh, auth: {password: pw}}}\nbmc_groups: [{nodes: n1, bmc: b}]", "allow_plaintext_secrets"},
-		{"ssh known_hosts", "defaults: {ssh: {user: u, auth: {agent: true}}}\nbmc_groups: [{nodes: n1, bmc: b}]", "known_hosts is required"},
-		{"ssh host_key_check", "defaults: {ssh: {user: u, auth: {agent: true}, host_key_check: maybe}}\nbmc_groups: [{nodes: n1, bmc: b}]", "ssh.host_key_check"},
-		{"ssh tofu_file", "defaults: {ssh: {user: u, auth: {agent: true}, host_key_check: tofu, tofu_file: \"\"}}\nbmc_groups: [{nodes: n1, bmc: b}]", "tofu_file is required"},
-		{"ipmi password", "bmc_groups: [{nodes: n1, bmc: b, protocol: ipmi}]", "ipmi.password is required"},
-		{"ipmi port", "bmc_groups: [{nodes: n1, bmc: b, protocol: ipmi, ipmi: {port: 70000, password: {env: X}}}]", "ipmi.port"},
-		{"ipmi suite", "bmc_groups: [{nodes: n1, bmc: b, protocol: ipmi, ipmi: {password: {env: X}, cipher_suite: '4'}}]", "cipher_suite"},
-		{"ipmi suite text", "bmc_groups: [{nodes: n1, bmc: b, protocol: ipmi, ipmi: {password: {env: X}, cipher_suite: best}}]", "cipher_suite"},
-		{"ws none", "bmc_groups: [{nodes: n1, bmc: b, protocol: websocket}]", "set client_cert/client_key or user/password"},
-		{"ws cert pair", "bmc_groups: [{nodes: n1, bmc: b, protocol: websocket, websocket: {auth: {client_cert: /c}}}]", "client_cert and client_key"},
-		{"ws basic pair", "bmc_groups: [{nodes: n1, bmc: b, protocol: websocket, websocket: {auth: {user: root}}}]", "user and password"},
-		{"ws path", "bmc_groups: [{nodes: n1, bmc: b, protocol: websocket, websocket: {path: console0, auth: {user: u, password: {env: X}}}}]", "must start with /"},
-		{"ws port", "bmc_groups: [{nodes: n1, bmc: b, protocol: websocket, websocket: {port: -1, auth: {user: u, password: {env: X}}}}]", "websocket.port"},
-		{"ws pin", "bmc_groups: [{nodes: n1, bmc: b, protocol: websocket, websocket: {tls: {pin_sha256: abc}, auth: {user: u, password: {env: X}}}}]", "pin_sha256"},
-		{"ws pin insecure", "bmc_groups: [{nodes: n1, bmc: b, protocol: websocket, websocket: {tls: {pin_sha256: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', insecure_skip_verify: true}, auth: {user: u, password: {env: X}}}}]", "exclusive"},
-		{"ws plain", "bmc_groups: [{nodes: n1, bmc: b, protocol: websocket, websocket: {auth: {user: u, password: pw}}}]", "allow_plaintext_secrets"},
+		{"no inventory", "inventory: /nonexistent", "inventory:"},
+		{"collect nodeset", "collect: 'n[1-'", "collect:"},
+		{"collect group", "collect: '@nope'", "collect:"},
+		{"limits nodeset", "bmc_limits: {'b[1-': {}}", "bmc_limits"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			y := tt.yaml
-			if !strings.Contains(y, "console:") {
-				y = base + y
-			}
-			_, err := Parse([]byte(y))
+			_, err := parseT(t, tt.yaml, "n1: {bmc: b}")
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err = %v, want %q", err, tt.want)
 			}
@@ -190,45 +204,94 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
-func TestMergeLayers(t *testing.T) {
-	y := base + sshOK + `
-allow_plaintext_secrets: true
-bmc_groups:
-  - nodes: "n[1-3]"
-    bmc: "{{.Host}}-bmc"
-    ssh: {auth: {password: pw}}
-  - nodes: "n[2-3]"
-    ssh: {port: 22}
-  - nodes: "n3"
-    enabled: false
-bmc_overrides:
-  n2: {ssh: {auth: {password: {env: N2}}}}
-`
-	c, err := Parse([]byte(y))
+func TestNodeErrors(t *testing.T) {
+	const ws = "n1: {bmc: b, conforward: {protocol: websocket, websocket: "
+	tests := []struct {
+		name  string
+		cfg   string
+		nodes string
+		want  string
+	}{
+		{"not in inventory", sshOK, "n2: {bmc: b}", "node n1: in collect but not in the inventory"},
+		{"no bmc", sshOK, "n1: {}", "bmc is not set"},
+		{"bmc type", sshOK, "n1: {bmc: 1}", "want a string"},
+		{"bad bmc template", sshOK, "n1: {bmc: '{{ nope }}'}", "node n1"},
+		{"unknown key", sshOK, "n1: {bmc: b, conforward: {nope: 1}}", "conforward.nope"},
+		{"wrong type", sshOK, "n1: {bmc: b, conforward: {ssh: {port: x}}}", "conforward.ssh.port"},
+		{"section not map", sshOK, "n1: {bmc: b, conforward: 1}", "want a map"},
+		{"duration type", sshOK, "n1: {bmc: b, conforward: {reconnect: {min: 1}}}", "duration must be a string"},
+		{"duration value", sshOK, "n1: {bmc: b, conforward: {reconnect: {min: soon}}}", "invalid duration"},
+		{"reconnect order", sshOK, "n1: {bmc: b, conforward: {reconnect: {min: 5s, max: 1s}}}", "min <= max"},
+		{"protocol", sshOK, "n1: {bmc: b, conforward: {protocol: telnet}}", "unknown protocol"},
+		{"ssh port", sshOK, "n1: {bmc: b, conforward: {ssh: {port: 0}}}", "ssh.port"},
+		{"ssh user", "defaults: {ssh: {known_hosts: /kh, auth: {key_file: /k}}}", "n1: {bmc: b}", "ssh.user is required"},
+		{"ssh auth", "defaults: {ssh: {user: u, known_hosts: /kh}}", "n1: {bmc: b}", "ssh.auth"},
+		{"ssh plain", "defaults: {ssh: {user: u, known_hosts: /kh}}", "n1: {bmc: b, bmcpassword: pw}", "allow_plaintext_secrets"},
+		{"ssh known_hosts", "defaults: {ssh: {user: u, auth: {agent: true}}}", "n1: {bmc: b}", "known_hosts is required"},
+		{"ssh host_key_check", "defaults: {ssh: {user: u, auth: {agent: true}, host_key_check: maybe}}", "n1: {bmc: b}", "ssh.host_key_check"},
+		{"ssh tofu_file", "defaults: {ssh: {user: u, auth: {agent: true}, host_key_check: tofu, tofu_file: \"\"}}", "n1: {bmc: b}", "tofu_file is required"},
+		{"ipmi password", "", "n1: {bmc: b, conforward: {protocol: ipmi}}", "ipmi.password is required"},
+		{"ipmi port", "", "n1: {bmc: b, bmcpassword: {env: X}, conforward: {protocol: ipmi, ipmi: {port: 70000}}}", "ipmi.port"},
+		{"ipmi suite", "", "n1: {bmc: b, bmcpassword: {env: X}, conforward: {protocol: ipmi, ipmi: {cipher_suite: 4}}}", "cipher_suite"},
+		{"ipmi suite text", "", "n1: {bmc: b, bmcpassword: {env: X}, conforward: {protocol: ipmi, ipmi: {cipher_suite: best}}}", "cipher_suite"},
+		{"ipmi suite type", "", "n1: {bmc: b, bmcpassword: {env: X}, conforward: {protocol: ipmi, ipmi: {cipher_suite: 1.5}}}", "string or an integer"},
+		{"ws none", "", ws + "{}}}", "set client_cert/client_key or user/password"},
+		{"ws cert pair", "", ws + "{auth: {client_cert: /c}}}}", "client_cert and client_key"},
+		{"ws basic pair", "", ws + "{auth: {user: root}}}}", "user and password"},
+		{"ws path", "", "n1: {bmc: b, bmcuser: u, bmcpassword: {env: X}, conforward: {protocol: websocket, websocket: {path: console0}}}", "must start with /"},
+		{"ws port", "", "n1: {bmc: b, bmcuser: u, bmcpassword: {env: X}, conforward: {protocol: websocket, websocket: {port: -1}}}", "websocket.port"},
+		{"ws pin", "", "n1: {bmc: b, bmcuser: u, bmcpassword: {env: X}, conforward: {protocol: websocket, websocket: {tls: {pin_sha256: abc}}}}", "pin_sha256"},
+		{"ws pin insecure", "", "n1: {bmc: b, bmcuser: u, bmcpassword: {env: X}, conforward: {protocol: websocket, websocket: {tls: {pin_sha256: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', insecure_skip_verify: true}}}}", "exclusive"},
+		{"ws plain", "", ws + "{auth: {user: u, password: pw}}}}", "allow_plaintext_secrets"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseT(t, tt.cfg, tt.nodes)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestCredentialFallback(t *testing.T) {
+	c, err := parseT(t, "allow_plaintext_secrets: true\ncollect: 'n[1-5]'\ndefaults: {ssh: {known_hosts: /kh}}", `
+'n[1-5]': {bmc: '{{ name }}-bmc', bmcuser: root, bmcpassword: pw}
+n2: {conforward: {ssh: {user: other, auth: {password: {env: N2}}}}}
+n3: {conforward: {protocol: ipmi, ipmi: {cipher_suite: 3}}}
+n4: {conforward: {protocol: websocket}}
+n5: {conforward: {protocol: websocket, websocket: {auth: {client_cert: /c, client_key: {env: K}}}}}
+`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := c.Nodes()
-	if len(got) != 2 {
-		t.Fatalf("nodes = %+v", got)
-	}
-	if s := got[0].SSH; s.Port != 2200 || s.Password != (secret.Ref{Plain: "pw"}) || s.KeyFile != "/k" {
+	if s := got[0].SSH; s.User != "root" || s.Password != (secret.Ref{Plain: "pw"}) || got[0].BMC != "n1-bmc" {
 		t.Errorf("n1 = %+v", s)
 	}
-	if s := got[1].SSH; s.Port != 22 || s.Password != (secret.Ref{Env: "N2"}) {
+	if s := got[1].SSH; s.User != "other" || s.Password != (secret.Ref{Env: "N2"}) {
 		t.Errorf("n2 = %+v", s)
+	}
+	if s := got[2].IPMI; s.User != "root" || s.Password != (secret.Ref{Plain: "pw"}) || s.CipherSuite != 3 {
+		t.Errorf("n3 = %+v", s)
+	}
+	if s := got[3].Websocket; s.User != "root" || s.Password != (secret.Ref{Plain: "pw"}) {
+		t.Errorf("n4 = %+v", s)
+	}
+	if s := got[4].Websocket; s.User != "" || !s.Password.IsZero() || s.ClientKey != (secret.Ref{Env: "K"}) {
+		t.Errorf("n5 = %+v", s)
 	}
 }
 
 func TestGSSAPI(t *testing.T) {
-	y := base + "sinks: {kafka: {enabled: true, brokers: [k], sasl: {mechanism: GSSAPI, username: cf, gssapi: {realm: EXAMPLE, keytab: /kt}}}}"
-	if _, err := Parse([]byte(y)); err != nil {
+	y := "sinks: {kafka: {enabled: true, brokers: [k], sasl: {mechanism: GSSAPI, username: cf, gssapi: {realm: EXAMPLE, keytab: /kt}}}}"
+	if _, err := parseT(t, y, "n1: {conforward: {enabled: false}}"); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestManyNodeErrorsTruncated(t *testing.T) {
-	_, err := Parse([]byte(base + sshOK + "bmc_groups: [{nodes: 'n[1-100]'}]"))
+	_, err := parseT(t, sshOK+"collect: 'n[1-100]'", "'n[1-100]': {}")
 	if err == nil || !strings.Contains(err.Error(), "and 80 more errors") {
 		t.Fatalf("err = %v", err)
 	}
@@ -302,27 +365,34 @@ func TestUnits(t *testing.T) {
 		t.Errorf("MarshalYAML = %v", v)
 	}
 	for _, y := range []string{"rotate: {interval: [1]}", "rotate: {max_size: [1]}", "rotate: {max_size: lots}"} {
-		if _, err := Parse([]byte(base + "sinks: {file: {" + y + "}}")); err == nil {
+		if _, err := parseT(t, "sinks: {file: {"+y+"}}", "n1: {}"); err == nil {
 			t.Errorf("%s: expected error", y)
 		}
 	}
 }
 
 func TestHostKeyCheckOverride(t *testing.T) {
-	y := base + `
-defaults: {ssh: {user: u, auth: {agent: true}, known_hosts: /kh}}
-bmc_groups:
-  - nodes: "n[1-2]"
-    bmc: "{{.Host}}-bmc"
-bmc_overrides:
-  n2: {ssh: {host_key_check: tofu, known_hosts: ""}}
-`
-	c, err := Parse([]byte(y))
+	c, err := parseT(t, "defaults: {ssh: {user: u, auth: {agent: true}, known_hosts: /kh}}\ncollect: 'n[1-2]'", `
+'n[1-2]': {bmc: '{{ name }}-bmc'}
+n2: {conforward: {ssh: {host_key_check: tofu, known_hosts: ""}}}
+`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	n := c.Nodes()
 	if n[0].SSH.HostKeyCheck != "strict" || n[1].SSH.HostKeyCheck != "tofu" || n[1].SSH.TOFUFile != tofuFile {
 		t.Fatalf("got %+v %+v", n[0].SSH, n[1].SSH)
+	}
+}
+
+func TestFilePathErrors(t *testing.T) {
+	for src, want := range map[string]string{"'{{ nope }}'": "undefined", "'{{ nodeindex }}'": "want a string"} {
+		c, err := parseT(t, "sinks: {file: {path: "+src+"}}", "n1: {conforward: {enabled: false}}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.FilePath("n1")(map[string]any{}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", src, err, want)
+		}
 	}
 }

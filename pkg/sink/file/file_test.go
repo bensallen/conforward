@@ -12,19 +12,34 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"text/template"
 	"time"
 
-	"github.com/bensallen/conforward/pkg/bmcmap"
 	"github.com/bensallen/conforward/pkg/ring"
 	"github.com/klauspost/compress/zstd"
 )
 
 var day = time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 
-const defaultPath = "{{.Host}}/{{.Year}}/{{.Month}}/{{.Host}}-{{.Date}}.log"
+const defaultPath = "{{.name}}/{{.year}}/{{.month}}/{{.name}}-{{.date}}.log"
+
+// textPath returns a PathFunc that renders src as a text/template with
+// name and the date variables.
+func textPath(name, src string) PathFunc {
+	t := template.Must(template.New("").Option("missingkey=error").Funcs(template.FuncMap{
+		"prefix": func(n int, s string) string { return s[:min(n, len(s))] },
+	}).Parse(src))
+	return func(vars map[string]any) (string, error) {
+		vars["name"] = name
+		var b strings.Builder
+		err := t.Execute(&b, vars)
+		return b.String(), err
+	}
+}
 
 type env struct {
 	t    *testing.T
+	path string
 	root string
 	s    *Sink
 	now  atomic.Int64
@@ -35,11 +50,8 @@ func (e *env) setNow(t time.Time) { e.now.Store(t.UnixNano()) }
 
 func newEnv(t *testing.T, cfg Config) *env {
 	t.Helper()
-	e := &env{t: t, root: t.TempDir(), logs: &bytes.Buffer{}}
+	e := &env{t: t, path: defaultPath, root: t.TempDir(), logs: &bytes.Buffer{}}
 	e.setNow(day)
-	if cfg.Path == nil {
-		cfg.Path = bmcmap.MustCompile(defaultPath)
-	}
 	if cfg.Root == "" {
 		cfg.Root = e.root
 	} else {
@@ -60,11 +72,16 @@ func newEnv(t *testing.T, cfg Config) *env {
 	return e
 }
 
+func newEnvPath(t *testing.T, cfg Config, path string) *env {
+	e := newEnv(t, cfg)
+	e.path = path
+	return e
+}
+
 func (e *env) add(host string) *ring.Ring {
 	e.t.Helper()
 	r := ring.New(64 << 10)
-	d, _ := bmcmap.NewData(host, nil)
-	if err := e.s.Add(host, d, r.Cursor(0)); err != nil {
+	if err := e.s.Add(host, textPath(host, e.path), r.Cursor(0)); err != nil {
 		e.t.Fatal(err)
 	}
 	return r
@@ -249,8 +266,7 @@ func TestRestartAppends(t *testing.T) {
 func TestLostBytes(t *testing.T) {
 	e := newEnv(t, Config{Compress: "none"})
 	r := ring.New(8)
-	d, _ := bmcmap.NewData("node0001", nil)
-	_ = e.s.Add("node0001", d, r.Cursor(0))
+	_ = e.s.Add("node0001", textPath("node0001", e.path), r.Cursor(0))
 	r.Write(day, []byte("0123456789ab\n"))
 	e.s.Flush()
 	got := e.read("node0001/2026/12/node0001-2026-12-11.log")
@@ -260,8 +276,7 @@ func TestLostBytes(t *testing.T) {
 	// Loss with nothing after it is stamped with the current time.
 	e.setNow(day.Add(time.Minute))
 	before := e.s.Stats().Lost
-	d2, _ := bmcmap.NewData("node0002", nil)
-	_ = e.s.Add("node0002", d2, &lossOnly{})
+	_ = e.s.Add("node0002", textPath("node0002", e.path), &lossOnly{})
 	e.s.Flush()
 	if e.s.Stats().Lost-before != 3 {
 		t.Fatalf("lost = %d", e.s.Stats().Lost-before)
@@ -370,7 +385,7 @@ func TestRetentionOnRotate(t *testing.T) {
 }
 
 func TestRetentionNeedsHostDir(t *testing.T) {
-	e := newEnv(t, Config{Path: bmcmap.MustCompile("{{.Host}}.log"), MaxFiles: 1})
+	e := newEnvPath(t, Config{MaxFiles: 1}, "{{.name}}.log")
 	e.add("node0001")
 	e.add("node0002")
 	if n := strings.Count(e.logs.String(), "retention skipped"); n != 1 {
@@ -386,15 +401,15 @@ func TestHostDir(t *testing.T) {
 	tests := []struct {
 		path, want string
 	}{
-		{"{{.Host}}.log", "."},
-		{"{{.Host}}/console.log", "node0001"},
-		{"{{prefix 6 .Host}}/{{.Host}}/{{.Year}}/{{.Host}}-{{.Date}}.log", "node00/node0001"},
-		{"{{.Year}}/{{.Month}}/{{.Host}}.log", "."},
-		{"logs/{{.Host}}-{{.Date}}.log", "logs"},
+		{"{{.name}}.log", "."},
+		{"{{.name}}/console.log", "node0001"},
+		{"{{prefix 6 .name}}/{{.name}}/{{.year}}/{{.name}}-{{.date}}.log", "node00/node0001"},
+		{"{{.year}}/{{.month}}/{{.name}}.log", "."},
+		{"logs/{{.name}}-{{.date}}.log", "logs"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
-			e := newEnv(t, Config{Path: bmcmap.MustCompile(tt.path)})
+			e := newEnvPath(t, Config{}, tt.path)
 			e.add("node0001")
 			if got := e.s.consoles["node0001"].hostDir; got != tt.want {
 				t.Fatalf("hostDir = %q, want %q", got, tt.want)
@@ -405,16 +420,15 @@ func TestHostDir(t *testing.T) {
 
 func TestAddErrors(t *testing.T) {
 	tests := []struct{ path, want string }{
-		{"../{{.Host}}.log", "under the root"},
-		{"/abs/{{.Host}}.log", "under the root"},
-		{"{{.Nope}}", "Nope"},
-		{"{{if false}}x{{end}}", "empty string"},
+		{"../{{.name}}.log", "under the root"},
+		{"/abs/{{.name}}.log", "under the root"},
+		{"{{.nope}}", "nope"},
+		{"{{if false}}x{{end}}", "under the root"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
-			e := newEnv(t, Config{Path: bmcmap.MustCompile(tt.path)})
-			d, _ := bmcmap.NewData("node0001", nil)
-			err := e.s.Add("node0001", d, ring.New(1).Cursor(0))
+			e := newEnvPath(t, Config{}, tt.path)
+			err := e.s.Add("node0001", textPath("node0001", e.path), ring.New(1).Cursor(0))
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err = %v, want %q", err, tt.want)
 			}
@@ -422,20 +436,16 @@ func TestAddErrors(t *testing.T) {
 	}
 	e := newEnv(t, Config{})
 	e.add("node0001")
-	d, _ := bmcmap.NewData("node0001", nil)
-	if err := e.s.Add("node0001", d, ring.New(1).Cursor(0)); err == nil {
+	if err := e.s.Add("node0001", textPath("node0001", e.path), ring.New(1).Cursor(0)); err == nil {
 		t.Fatal("duplicate add")
 	}
 }
 
 func TestNewErrors(t *testing.T) {
-	if _, err := New(Config{Compress: "lzma", Path: bmcmap.MustCompile("x")}); err == nil {
+	if _, err := New(Config{Compress: "lzma"}); err == nil {
 		t.Fatal("bad compression")
 	}
-	if _, err := New(Config{}); err == nil {
-		t.Fatal("no path")
-	}
-	s, err := New(Config{Path: bmcmap.MustCompile("x")})
+	s, err := New(Config{})
 	if err != nil || s.cfg.Location != time.UTC || s.cfg.Logger == nil || s.cfg.Now == nil {
 		t.Fatalf("defaults: %v", err)
 	}
@@ -569,7 +579,7 @@ func TestRetainQueueFull(t *testing.T) {
 
 func TestDateDependentPath(t *testing.T) {
 	// Renders for the sample in Add, but is empty in 2026.
-	e := newEnv(t, Config{Compress: "none", Path: bmcmap.MustCompile(`{{if ne .Year "2026"}}{{.Host}}.log{{end}}`)})
+	e := newEnvPath(t, Config{Compress: "none"}, `{{if ne .year "2026"}}{{.name}}.log{{end}}`)
 	r := e.add("node0001")
 	r.Write(day, []byte("a\n"))
 	r.Write(day.Add(time.Second*2), []byte("b\n"))
@@ -583,7 +593,7 @@ func TestDateDependentPath(t *testing.T) {
 }
 
 func TestDateInExtension(t *testing.T) {
-	e := newEnv(t, Config{Compress: "none", Path: bmcmap.MustCompile("{{.Host}}/{{.Host}}.{{.Date}}")})
+	e := newEnvPath(t, Config{Compress: "none"}, "{{.name}}/{{.name}}.{{.date}}")
 	r := e.add("node0001")
 	r.Write(day, []byte("a\n"))
 	e.s.Flush()

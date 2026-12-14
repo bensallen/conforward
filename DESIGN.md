@@ -1,8 +1,8 @@
 # conforward design
 
 Status: **design agreed, implementation in progress**. Implemented: the mock
-BMCs (`pkg/mock/...`, `cmd/mockbmc`), `pkg/config`, `pkg/secret`,
-`pkg/bmcmap`, `pkg/collector` with the `sshcon`, `ipmisol`, and `wscon`
+BMCs (`pkg/mock/...`, `cmd/mockbmc`), `pkg/config` (on
+`github.com/bensallen/node_inventory`), `pkg/collector` with the `sshcon`, `ipmisol`, and `wscon`
 collectors, `pkg/ring`, and `pkg/sink/file`. Decisions are listed
 at the end, along with the remaining open questions.
 
@@ -40,8 +40,7 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
 
 | Package (proposed)        | Purpose |
 |---------------------------|---------|
-| `pkg/config`              | YAML schema, defaults, validation, secret refs |
-| `pkg/secret`              | Credential resolvers (file, systemd-creds, env; vault later) |
+| `pkg/config`              | YAML schema, defaults, validation; resolves nodes from the inventory |
 | `pkg/collector`           | `Collector` interface plus supervisor (reconnect, backoff, state) |
 | `pkg/collector/sshcon`    | SSH console client (OpenBMC, generic) |
 | `pkg/collector/ipmisol`   | IPMI SOL client wrapper around go-ipmi |
@@ -53,7 +52,6 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
 | `pkg/authz`               | Policy evaluation (user/group × nodeset → none/ro/rw) |
 | `pkg/client`              | Go client library (SSH transport) |
 | `pkg/shard`               | Node-to-instance assignment (static shards in v1) |
-| `pkg/bmcmap`              | Node name to BMC endpoint templates and overrides |
 | `cmd/conforwardd`         | Daemon |
 | `cmd/conforward`          | User CLI: `console`, `logs`, `status`, `nodes`, and admin commands |
 | `pkg/mock/...`, `cmd/mockbmc` | Mock BMCs (done) |
@@ -344,7 +342,7 @@ sinks:
   file:
     enabled: true
     root: /var/log/conforward
-    path: "{{.Host}}/{{.Year}}/{{.Month}}/{{.Host}}-{{.Date}}.log"   # default
+    path: "{{ name }}/{{ year }}/{{ month }}/{{ name }}-{{ date }}.log"   # default
     timestamps: rfc3339 | none   # default rfc3339 prefix per line
     timestamp_tz: utc            # utc | local; also the zone for date fields
     rotate:
@@ -358,13 +356,14 @@ sinks:
       max_total_size: 2GiB
 ```
 
-- **Path**: a `text/template` (as for BMC mapping) with `.Host`, `.Short`,
-  `.Domain`, `.Cap.<name>`, and date fields `.Year`, `.Month`, `.Day`,
-  `.Hour`, `.Date` (YYYY-MM-DD). The compression extension (`.zst`, `.gz`)
-  is appended. The default puts each host in its own directory and the host
-  name in the file name, so a copied file keeps its context. For large
-  fleets, split the top level with `{{prefix 7 .Host}}/{{.Host}}/...`
-  (prefix is safe on shorter names) or a `host_regex` capture.
+- **Path**: a Jinja template rendered with the node's inventory values
+  and date fields `year`, `month`, `day`, `hour`, `date` (YYYY-MM-DD). The
+  compression extension (`.zst`, `.gz`) is appended. The default puts each
+  host in its own directory and the host name in the file name, so a
+  copied file keeps its context. For large fleets, split the top level
+  with `{{ name[:7] }}/{{ name }}/...` (slicing is safe on shorter names).
+  The sink itself takes a per-console path function and doesn't depend on
+  the inventory.
 - **Timestamps**: with `rfc3339`, each line starts with the time its first
   byte arrived, e.g. `2026-12-10T12:00:00.123Z `. A line that spans several
   reads is prefixed once. `none` writes the console bytes unchanged.
@@ -395,7 +394,7 @@ sinks:
   part of the path above the first date field). It runs after each
   rotation and daily, in two background workers, newest kept first, and
   removes empty directories. The active file is never deleted. A path with
-  no per-host directory (e.g. `{{.Host}}.log`) skips retention with a
+  no per-host directory (e.g. `{{ name }}.log`) skips retention with a
   warning, since listing one directory of 100k hosts per rotation is too
   costly.
 - **Write errors** are counted, logged once per failing streak, and the
@@ -455,127 +454,60 @@ cross-check what the sink wrote.
 
 ## Configuration (BMC side)
 
-Groups give defaults, and nodes inherit by nodeset match. Later matches
-override earlier ones.
-
-### Node to BMC mapping
-
-`bmc` is a Go template evaluated per node. Fields: `.Host` (full node
-name), `.Short` (up to the first dot), `.Domain` (after the first dot,
-may be empty), and `.Cap.<name>` from named captures when the group sets
-`host_regex`. Functions: `trimSuffix`, `trimPrefix`, `replace`, and
-`regexReplace`. A node that doesn't match its group's `host_regex` is a
-config error. `bmc_overrides` takes precedence over any template.
-
-| Case | Template |
-|------|----------|
-| Add a suffix | `{{.Host}}-bmc` |
-| Trim the node part (`x1000c0s0b0n0` → `x1000c0s0b0`) | `host_regex: '^(?P<bmc>.+b\d+)n\d+$'`, `bmc: "{{.Cap.bmc}}"`, or `{{regexReplace "n\\d+$" "" .Host}}` |
-| Same short name, different domain (`node01.hpc.example` → `node01.mgmt.example`) | `{{.Short}}.mgmt.example` |
-| Fixed address | `bmc_overrides: { node0042: { bmc: 10.1.2.42 } }` |
-
-When several nodes map to one BMC (the trim case), the BMC endpoint is
-shared: `bmc_limits`, backoff, and sharding all group by it. Each node
-still needs its own console on that BMC, selected by SSH user, port,
-websocket path (`/console/<id>`), or IPMI target, and those fields accept
-the same templates. The one known example selects by SSH user name
-(`ssh n0@x1000c0s0b0` for `x1000c0s0b0n0`, `n1@` for `n1`):
+Per-node BMC settings live in a shared, phoenix-compatible inventory read
+through `github.com/bensallen/node_inventory` (see its DESIGN.md).
+`conforward.yaml` keeps the service settings: listeners, shard, sinks,
+Kafka, policy, admin, `defaults`, and `bmc_limits`. A minimal `nodes.yaml`
+is required; there is no stand-alone mode.
 
 ```yaml
-  - nodes: "x1000c[0-7]s[0-7]b0n[0-1]"
-    host_regex: '^(?P<bmc>.+b\d+)(?P<node>n\d+)$'
-    bmc: "{{.Cap.bmc}}"
-    protocol: ssh
-    ssh:
-      user: "{{.Cap.node}}"
-      auth: { key_file: /etc/conforward/keys/bmc_ed25519 }
-```
+# conforward.yaml
+inventory: /etc/phoenix          # relative paths are relative to this file
+collect: '@compute,@login'       # nodeset; @groups come from groups.yaml
 
-Because the user differs per console, each console is its own SSH
-connection and login, as for single-console BMCs. This BMC has no
-websocket console, so groups like this stay on SSH even if websocket
-becomes the OpenBMC default.
-
-```yaml
 defaults:
-  protocol: ssh
   reconnect: { min: 1s, max: 5m }
-
-bmc_groups:
-  - nodes: "node[0001-0512]"
-    bmc: "{{.Host}}-bmc"           # see Node to BMC mapping
-    protocol: ssh
-    ssh:
-      port: 2200
-      user: root
-      auth:
-        password: { credential: openbmc-root }
-        # or: key_file: /etc/conforward/keys/bmc_ed25519
-      known_hosts: /var/lib/conforward/known_hosts
-      host_key_check: strict         # strict | tofu | off; tofu learns into tofu_file
-  - nodes: "node[0513-1024]"
-    bmc: "{{.Short}}.mgmt.example.com"
-    protocol: websocket
-    websocket:
-      path: /console0                # or /console/<id>
-      auth:
-        client_cert: /etc/conforward/tls/bmc-client.crt
-        client_key: { credential: bmc-client-key }
-        # or: user: root
-        #     password: { credential: openbmc-root }
-      tls:
-        ca_file: /etc/conforward/tls/bmc-ca.pem
-        # pin_sha256: "base64 SPKI hash"
-        # insecure_skip_verify: true
-  - nodes: "login[01-04]"
-    protocol: ipmi
-    ipmi:
-      port: 623
-      user: ADMIN
-      password: { file: /etc/conforward/creds/ipmi-login }
-      cipher_suite: 17
-      steal: false
-  # Deferred (bridged IPMI): several nodes behind one BMC address.
-  # - nodes: "a64fx[001-008]"
-  #   bmc: chassis01-bmc
-  #   protocol: ipmi
-  #   ipmi:
-  #     target: { addr: "{{bridgeAddr .Index}}", channel: 7 }
-
-bmc_overrides:
-  node0042: { bmc: 10.1.2.42 }
+  ssh:
+    known_hosts: /var/lib/conforward/known_hosts
+    host_key_check: strict       # strict | tofu | off; tofu learns into tofu_file
 
 # Per BMC endpoint, applied across all consoles that share it.
 bmc_limits:
   default: { max_sessions: 0, login_interval: 0s }   # 0 = unlimited / no pacing
-  # "chassis01-bmc": { max_sessions: 4, login_interval: 500ms }
-```
-
-### Shared inventory (proposed)
-
-Per-node BMC settings move out of `conforward.yaml` and into a shared,
-phoenix-compatible inventory read through
-`github.com/bensallen/node_inventory` (see its DESIGN.md). `bmc_groups`,
-`bmc_overrides`, `host_regex`, and the `text/template` funcs are
-replaced by inventory entries and Jinja values. `conforward.yaml` keeps
-the service settings: listeners, shard, sinks, Kafka, policy, admin, and
-`bmc_limits`.
-
-```yaml
-# conforward.yaml
-inventory: /etc/phoenix
-collect: '@compute,@login'      # nodeset; @groups come from groups.yaml
+  "x1000c0s[0-1]b0": { max_sessions: 4, login_interval: 500ms }
 ```
 
 conforward reads two parts of each collected node, both strictly:
 
-- The shared BMC keys `bmc`, `bmcuser`, `bmcpassword`. `bmcpassword` may
-  be a plain string (still readable by phoenix; needs
+- The shared BMC keys `bmc`, `bmctype`, `bmcuser`, `bmcpassword`.
+  `bmcpassword` may be a plain string (still readable by phoenix; needs
   `allow_plaintext_secrets: true`) or a secret ref.
-- Its own `conforward:` section, with the same fields as a `bmc_groups`
-  entry today minus `nodes`/`bmc`/`host_regex`. Its `user`/`password`
-  default to `bmcuser`/`bmcpassword`. (phoenix already uses top-level
-  `console:` for the kernel console string, so that name is taken.)
+- Its own `conforward:` section: `enabled`, `protocol`, `reconnect`,
+  `ssh`, `ipmi`, `websocket`. Protocol `user`/`password` default to
+  `bmcuser`/`bmcpassword`. (phoenix already uses top-level `console:` for
+  the kernel console string, so that name is taken.)
+
+### Node to BMC mapping
+
+`bmc` and every other inventory value can be a Jinja template over the
+node's values, including `name`, `nodeindex`, and `nodenums`.
+
+| Case | Value |
+|------|-------|
+| Add a suffix | `bmc: '{{ name }}-bmc'` |
+| Trim the node part (`x1000c0s0b0n0` → `x1000c0s0b0`) | `bmc: '{{ name[:-2] }}'` |
+| Different domain (`node01` → `node01.mgmt.example`) | `bmc: '{{ name }}.mgmt.example'` |
+| Fixed address | `node0042: { bmc: 10.1.2.42 }` |
+
+When several nodes map to one BMC (the trim case), the BMC endpoint is
+shared: `bmc_limits`, backoff, and sharding all group by it. Each node
+still needs its own console on that BMC, selected by SSH user, port,
+websocket path (`/console/<id>`), or IPMI target. The one known example
+selects by SSH user name (`ssh n0@x1000c0s0b0` for `x1000c0s0b0n0`, `n1@`
+for `n1`). Because the user differs per console, each console is its own
+SSH connection and login, as for single-console BMCs. This BMC has no
+websocket console, so it stays on SSH even if websocket becomes the
+OpenBMC default.
 
 ```yaml
 # nodes.yaml
@@ -585,49 +517,67 @@ conforward reads two parts of each collected node, both strictly:
   bmcpassword: { credential: openbmc-root }
   conforward:
     protocol: ssh
-    ssh: { port: 2200, host_key_check: tofu }
-'x1000c0s[0-1]b0n[0-1]':
-  bmc: '{{ name | regex_replace("n\\d+$", "") }}'
-  conforward:
-    ssh: { user: 'n{{ nodenums[-1] }}', auth: { key_file: /etc/conforward/keys/bmc_ed25519 } }
 node0002:
   bmc: 10.1.2.2
+'node[0003-0004]':
+  bmc: '{{ name }}.mgmt.example'
+  conforward:
+    protocol: websocket
+    websocket:
+      path: /console0                # or /console/<id>
+      auth:
+        client_cert: /etc/conforward/tls/bmc-client.crt
+        client_key: { credential: bmc-client-key }
+      tls:
+        ca_file: /etc/conforward/tls/bmc-ca.pem
+        # pin_sha256: "base64 SPKI hash"
+        # insecure_skip_verify: true
+'x1000c0s[0-1]b0n[0-1]':
+  bmc: '{{ name[:-2] }}'
+  conforward:
+    ssh:
+      port: 22
+      user: 'n{{ nodenums[-1] }}'
+      auth: { key_file: /etc/conforward/keys/bmc_ed25519 }
+'@login':
+  bmc: '{{ name }}-ipmi'
+  bmcuser: ADMIN
+  bmcpassword: { file: '/etc/conforward/creds/{{ name }}' }
+  conforward:
+    protocol: ipmi
+    ipmi: { cipher_suite: auto, steal: false }
 login02:
   conforward: { enabled: false }
 ```
 
-The file sink `path` switches to Jinja too, with the node's inventory
-values plus `year`, `month`, `day`, `hour`, `date`:
-`{{ name }}/{{ year }}/{{ month }}/{{ name }}-{{ date }}`, and
-`{{ name[:7] }}` replaces `prefix`. Reload re-reads the inventory along
-with `conforward.yaml`. Missing inventory files, template errors, or
-unknown keys under `conforward:` fail the reload like any config error.
-
-Not decided: whether a stand-alone mode without an inventory directory
-stays (`bmc_groups` as today), or a minimal `nodes.yaml` is required.
+The file sink `path` is Jinja too, rendered with the node's inventory
+values plus `year`, `month`, `day`, `hour`, `date`. The default is
+`{{ name }}/{{ year }}/{{ month }}/{{ name }}-{{ date }}.log`; use
+`{{ name[:7] }}` for a prefix directory.
 
 ### Config rules (implemented in `pkg/config`)
 
-- Layers, lowest first: built-in defaults, `defaults`, each matching
-  `bmc_groups` entry in file order, then `bmc_overrides`. Fields merge one
-  at a time. A secret reference replaces the earlier one as a whole.
-- `bmc_overrides` and `bmc_limits` keys are nodesets. An override must
-  name nodes that appear in `bmc_groups`, and a node can match only one
-  override key.
-- Templates work in `bmc`, SSH `user`/`key_file`/`known_hosts`/`command`,
-  IPMI `user`, websocket `path`/`user`/`client_cert`/`ca_file`, and secret
-  `file` paths. A template that expands to an empty string is an error.
+- Layers, lowest first: built-in defaults, `defaults` in
+  `conforward.yaml`, then the node's `conforward:` section (itself merged
+  by the inventory's layering). Fields merge one at a time. A secret
+  reference replaces the earlier one as a whole.
+- `collect`, `bmc_limits` keys, and console policy `nodes` are nodesets
+  and may use inventory `@groups`. A collected node missing from the
+  inventory is an error. `enabled: false` skips a node.
 - Built-in defaults: protocol `ssh`, reconnect 1s–5m, SSH port 2200, IPMI
   port 623 with cipher suite 17, websocket port 443 at `/console0`.
-- Required per protocol: SSH needs a user, one of password/key_file/agent,
-  and `known_hosts` (with `host_key_check: strict`, the default) or
-  `tofu_file` (with `tofu`). IPMI needs a password. Websocket needs a cert and key
-  or a user and password.
+- Required: `bmc`. Per protocol: SSH needs a user, one of
+  password/key_file/agent, and `known_hosts` (with `host_key_check:
+  strict`, the default) or `tofu_file` (with `tofu`). IPMI needs a
+  password. Websocket needs a cert and key or a user and password; Basic
+  auth falls back to `bmcuser`/`bmcpassword` only when no client cert is
+  set.
 - Inline secret strings are rejected unless `allow_plaintext_secrets: true`.
-- Unknown keys are errors. Per-node errors are capped at 20 with a count
-  of the rest.
+- Unknown keys are errors, in `conforward.yaml` and under `conforward:`.
+  Per-node errors are capped at 20 with a count of the rest.
 - `${HOSTNAME}` expands in `instance` and `sinks.kafka.client_id`.
-- Parsing and resolving 114k nodes takes about 0.36s (`BenchmarkParse100k`).
+- Loading and resolving 114k nodes takes about 0.14s
+  (`BenchmarkParse100k`); nodes resolve in parallel.
 
 ### Reload
 
@@ -635,6 +585,9 @@ stays (`bmc_groups` as today), or a minimal `nodes.yaml` is required.
 fully validated first, and if it's invalid the old one stays in effect and
 the error is logged.
 
+- Reload re-reads the inventory with `conforward.yaml`. Missing inventory
+  files, template errors, or unknown keys fail the reload like any config
+  error.
 - Applied live: nodes and groups (added consoles start, removed ones stop,
   changed ones reconnect), BMC mapping, credentials (re-read on next
   connect), `bmc_limits`, console policy and admin groups (existing
@@ -849,7 +802,7 @@ Options, recommended first:
    Useful for keeping secrets in git.
 5. **Per-BMC passwords** derived or looked up from a CSV/YAML map file
    (common for factory-unique BMC passwords), with a template:
-   `password: { file: "/etc/conforward/creds/bmc/{{.Host}}" }`.
+   `bmcpassword: { file: "/etc/conforward/creds/bmc/{{ name }}" }`.
 
 Secrets are held in memory only as long as needed and never logged. SSH
 private keys support passphrase-less keys in files or via (1), or an
@@ -963,8 +916,9 @@ deterministically.
    Raw TCP/telnet comes next.
 8. **SSH names**: `@conforward.github.io`.
 9. **Reload**: SIGHUP, with the scope described in Reload.
-10. **BMC mapping**: templates (suffix, trim, change domain) plus overrides.
-    No external lookup in v1.
+10. **BMC mapping**: per-node BMC settings come from a shared inventory
+    (`node_inventory`, phoenix-compatible) with Jinja values; a minimal
+    `nodes.yaml` is required. No external lookup in v1.
 11. **Admin**: reconnect, who, kick, and rekey, gated by `admin.groups`/
     `admin.users`. No disable/enable; all state lives in config files.
 12. **Escape**: `~`, changeable with `-e`.

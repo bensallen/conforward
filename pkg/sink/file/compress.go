@@ -30,7 +30,7 @@ func newCodec(name string) (codec, error) {
 
 type plain struct{}
 
-func (plain) ext() string                    { return "" }
+func (plain) ext() string                   { return "" }
 func (plain) encode(dst, src []byte) []byte { return append(dst, src...) }
 
 // One encoder is safe for concurrent EncodeAll calls.
@@ -38,7 +38,7 @@ var zstdEncoder, _ = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault
 
 type zstdCodec struct{}
 
-func (zstdCodec) ext() string                    { return ".zst" }
+func (zstdCodec) ext() string                   { return ".zst" }
 func (zstdCodec) encode(dst, src []byte) []byte { return zstdEncoder.EncodeAll(src, dst) }
 
 var gzipWriters = sync.Pool{New: func() any { return gzip.NewWriter(nil) }}

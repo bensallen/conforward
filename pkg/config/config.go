@@ -1,5 +1,5 @@
 // Package config loads and validates the conforwardd YAML configuration and
-// resolves it into per-node collector settings.
+// resolves it, with the node inventory, into per-node collector settings.
 package config
 
 import (
@@ -8,11 +8,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/bensallen/node_inventory/inventory"
+	"github.com/bensallen/node_inventory/secret"
 	"go.yaml.in/yaml/v3"
-
-	"github.com/bensallen/conforward/pkg/secret"
 )
 
 // Config is the top-level configuration file.
@@ -23,24 +24,24 @@ type Config struct {
 	// AllowPlaintextSecrets permits inline secret strings.
 	AllowPlaintextSecrets bool `yaml:"allow_plaintext_secrets"`
 
-	Shard        *Shard              `yaml:"shard"`
-	Defaults     Settings            `yaml:"defaults"`
-	BMCGroups    []Group             `yaml:"bmc_groups"`
-	BMCOverrides map[string]Settings `yaml:"bmc_overrides"`
-	BMCLimits    map[string]Limit    `yaml:"bmc_limits"`
-	Sinks        Sinks               `yaml:"sinks"`
-	Console      Console             `yaml:"console"`
-	Admin        Admin               `yaml:"admin"`
-	Metrics      Metrics             `yaml:"metrics"`
+	// Inventory is the node inventory directory. A relative path is
+	// relative to the config file.
+	Inventory string `yaml:"inventory"`
+	// Collect is a nodeset of the inventory nodes to collect.
+	Collect string `yaml:"collect"`
 
-	nodes  []Node
-	limits limitTable
-}
+	Shard     *Shard           `yaml:"shard"`
+	Defaults  Settings         `yaml:"defaults"`
+	BMCLimits map[string]Limit `yaml:"bmc_limits"`
+	Sinks     Sinks            `yaml:"sinks"`
+	Console   Console          `yaml:"console"`
+	Admin     Admin            `yaml:"admin"`
+	Metrics   Metrics          `yaml:"metrics"`
 
-// Group applies Settings to the nodes in a nodeset.
-type Group struct {
-	Nodes    string `yaml:"nodes"`
-	Settings `yaml:",inline"`
+	inv      *inventory.Inventory
+	filePath *inventory.Template
+	nodes    []Node
+	limits   limitTable
 }
 
 // Shard is a static shard assignment.
@@ -169,7 +170,7 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	c, err := Parse(b)
+	c, err := parse(b, filepath.Dir(path))
 	if err != nil {
 		return nil, fmt.Errorf("config: %s: %w", path, err)
 	}
@@ -179,8 +180,11 @@ func Load(path string) (*Config, error) {
 var hostname = os.Hostname
 
 // Parse decodes, defaults, validates, and resolves a config. Unknown keys
-// are errors.
-func Parse(b []byte) (*Config, error) {
+// are errors. A relative inventory path is relative to the working
+// directory.
+func Parse(b []byte) (*Config, error) { return parse(b, "") }
+
+func parse(b []byte, dir string) (*Config, error) {
 	c := &Config{}
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
@@ -191,11 +195,22 @@ func Parse(b []byte) (*Config, error) {
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
-	if err := c.resolve(); err != nil {
+	path := c.Inventory
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	inv, err := inventory.Load(path, inventory.Options{})
+	if err != nil {
+		return nil, fmt.Errorf("inventory: %w", err)
+	}
+	if err := c.resolve(inv); err != nil {
 		return nil, err
 	}
 	return c, nil
 }
+
+// Inv returns the loaded inventory.
+func (c *Config) Inv() *inventory.Inventory { return c.inv }
 
 func (c *Config) applyDefaults() {
 	host, err := hostname()
@@ -210,7 +225,7 @@ func (c *Config) applyDefaults() {
 
 	f := &c.Sinks.File
 	setDefault(&f.Root, "/var/log/conforward")
-	setDefault(&f.Path, "{{.Host}}/{{.Year}}/{{.Month}}/{{.Host}}-{{.Date}}.log")
+	setDefault(&f.Path, "{{ name }}/{{ year }}/{{ month }}/{{ name }}-{{ date }}.log")
 	setDefault(&f.Timestamps, "rfc3339")
 	setDefault(&f.TimestampTZ, "utc")
 	setDefault(&f.Compress, "zstd")

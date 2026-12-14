@@ -8,8 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/bensallen/conforward/pkg/bmcmap"
-	"github.com/bensallen/conforward/pkg/secret"
+	"github.com/bensallen/node_inventory/secret"
 )
 
 func oneOf(field, v string, allowed ...string) error {
@@ -36,6 +35,9 @@ func checkPort(field string, p int) error {
 // validate checks settings that don't depend on individual nodes.
 func (c *Config) validate() error {
 	var errs errList
+	if c.Inventory == "" || c.Collect == "" {
+		errs.addf("inventory and collect are required")
+	}
 	if s := c.Shard; s != nil {
 		if s.Count < 1 || s.Index < 0 || s.Index >= s.Count {
 			errs.addf("shard: need 0 <= index < count, got index %d count %d", s.Index, s.Count)
@@ -54,9 +56,6 @@ func (c *Config) validate() error {
 	errs.add(oneOf("sinks.file.timestamps", f.Timestamps, "rfc3339", "none"))
 	errs.add(oneOf("sinks.file.timestamp_tz", f.TimestampTZ, "utc", "local"))
 	errs.add(oneOf("sinks.file.compress", f.Compress, "zstd", "gzip", "none"))
-	if _, err := bmcmap.Compile(f.Path); err != nil {
-		errs.addf("sinks.file.path: %w", err)
-	}
 	if f.Rotate.Interval < 0 || f.Retention.MaxAge < 0 || f.Retention.MaxFiles < 0 || f.OpenFiles < 1 || *f.FlushMaxDelay < 0 {
 		errs.addf("sinks.file: rotate, retention, open_files, and flush_max_delay values must not be negative")
 	}
@@ -85,11 +84,6 @@ func (c *Config) validate() error {
 		errs.add(oneOf(field+".access", p.Access, "ro", "rw"))
 		if len(p.Users) == 0 && len(p.Groups) == 0 {
 			errs.addf("%s: needs users or groups", field)
-		}
-		if p.Nodes != "*" {
-			if _, err := expand(p.Nodes); err != nil {
-				errs.addf("%s: %w", field, err)
-			}
 		}
 	}
 

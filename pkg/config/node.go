@@ -3,7 +3,7 @@ package config
 import (
 	"time"
 
-	"github.com/bensallen/conforward/pkg/secret"
+	"github.com/bensallen/node_inventory/secret"
 )
 
 // Protocol is a collector protocol.
@@ -66,8 +66,7 @@ type Websocket struct {
 	InsecureSkipVerify bool
 }
 
-// Nodes returns the enabled nodes, in the order they first appear in
-// bmc_groups.
+// Nodes returns the enabled nodes in collect, in nodeset order.
 func (c *Config) Nodes() []Node { return c.nodes }
 
 // Limit returns the limit for a BMC endpoint: its own entry in bmc_limits,

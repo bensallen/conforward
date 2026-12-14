@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bensallen/conforward/pkg/bmcmap"
 	"github.com/bensallen/conforward/pkg/ring"
 )
 
@@ -22,7 +21,7 @@ func BenchmarkFlush(b *testing.B) {
 		for _, n := range []int{1000, 10000} {
 			b.Run(fmt.Sprintf("%s/%d", comp, n), func(b *testing.B) {
 				root := b.TempDir()
-				s, err := New(Config{Root: root, Path: bmcmap.MustCompile(defaultPath), Compress: comp, Timestamps: true, OpenFiles: 16384})
+				s, err := New(Config{Root: root, Compress: comp, Timestamps: true, OpenFiles: 16384})
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -30,8 +29,8 @@ func BenchmarkFlush(b *testing.B) {
 				rings := make([]*ring.Ring, n)
 				for i := range rings {
 					rings[i] = ring.New(64 << 10)
-					d, _ := bmcmap.NewData(fmt.Sprintf("node%05d", i), nil)
-					_ = s.Add(d.Host, d, rings[i].Cursor(0))
+					name := fmt.Sprintf("node%05d", i)
+					_ = s.Add(name, textPath(name, defaultPath), rings[i].Cursor(0))
 				}
 				lines := 0
 				var raw int64
@@ -58,11 +57,10 @@ func BenchmarkFlush(b *testing.B) {
 func BenchmarkBurst(b *testing.B) {
 	for _, comp := range []string{"zstd", "gzip"} {
 		b.Run(comp, func(b *testing.B) {
-			s, _ := New(Config{Root: b.TempDir(), Path: bmcmap.MustCompile(defaultPath), Compress: comp, Timestamps: true})
+			s, _ := New(Config{Root: b.TempDir(), Compress: comp, Timestamps: true})
 			defer s.Close()
 			r := ring.New(1 << 20)
-			d, _ := bmcmap.NewData("node00001", nil)
-			_ = s.Add(d.Host, d, r.Cursor(0))
+			_ = s.Add("node00001", textPath("node00001", defaultPath), r.Cursor(0))
 			var raw int64
 			for i := 0; b.Loop(); i++ {
 				now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC).Add(time.Duration(i) * time.Second)
@@ -79,7 +77,6 @@ func BenchmarkBurst(b *testing.B) {
 	}
 }
 
-
 // BenchmarkQuietConsoles writes one line per console per second for 120
 // simulated seconds and reports bytes on disk per line, with and without
 // FlushMaxDelay.
@@ -89,13 +86,13 @@ func BenchmarkQuietConsoles(b *testing.B) {
 			const n = 1000
 			for b.Loop() {
 				now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
-				s, _ := New(Config{Root: b.TempDir(), Path: bmcmap.MustCompile(defaultPath), Compress: "zstd", Timestamps: true,
+				s, _ := New(Config{Root: b.TempDir(), Compress: "zstd", Timestamps: true,
 					FlushMaxDelay: delay, Now: func() time.Time { return now }})
 				rings := make([]*ring.Ring, n)
 				for i := range rings {
 					rings[i] = ring.New(64 << 10)
-					d, _ := bmcmap.NewData(fmt.Sprintf("node%05d", i), nil)
-					_ = s.Add(d.Host, d, rings[i].Cursor(0))
+					name := fmt.Sprintf("node%05d", i)
+					_ = s.Add(name, textPath(name, defaultPath), rings[i].Cursor(0))
 				}
 				var raw int64
 				for sec := range 120 {

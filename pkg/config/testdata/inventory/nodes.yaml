@@ -1,0 +1,34 @@
+'@compute':
+  bmc: '{{ name }}-bmc'
+  bmcuser: root
+  bmcpassword: {credential: openbmc-root}
+  conforward:
+    protocol: ssh
+node0002:
+  bmc: 10.1.2.2
+'node[0003-0004]':
+  bmc: '{{ name }}.mgmt.example'
+  conforward:
+    protocol: websocket
+    websocket:
+      auth:
+        client_cert: /etc/conforward/tls/bmc-client.crt
+        client_key: {credential: bmc-client-key}
+      tls:
+        ca_file: /etc/conforward/tls/bmc-ca.pem
+'@cray':
+  bmc: '{{ name[:-2] }}'
+  conforward:
+    ssh:
+      port: 22
+      user: 'n{{ nodenums[-1] }}'
+      auth: {key_file: /etc/conforward/keys/bmc_ed25519}
+'@login':
+  bmc: '{{ name }}-ipmi'
+  bmcuser: ADMIN
+  bmcpassword: {file: '/etc/conforward/creds/{{ name }}'}
+  conforward:
+    protocol: ipmi
+    ipmi: {cipher_suite: auto, steal: true}
+login02:
+  conforward: {enabled: false}

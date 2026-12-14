@@ -47,6 +47,17 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
+// UnmarshalInventory implements inventory.Unmarshaler.
+func (d *Duration) UnmarshalInventory(v any) error {
+	s, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("duration must be a string, got %T", v)
+	}
+	x, err := ParseDuration(s)
+	*d = x
+	return err
+}
+
 // MarshalYAML implements yaml.Marshaler.
 func (d Duration) MarshalYAML() (any, error) { return time.Duration(d).String(), nil }
 
@@ -97,5 +108,22 @@ func (sz *Size) UnmarshalYAML(n *yaml.Node) error {
 		return fmt.Errorf("line %d: %w", n.Line, err)
 	}
 	*sz = v
+	return nil
+}
+
+// CipherSuite is an IPMI cipher suite ID, or "auto".
+type CipherSuite string
+
+// UnmarshalInventory implements inventory.Unmarshaler. It accepts a string
+// or an integer.
+func (c *CipherSuite) UnmarshalInventory(v any) error {
+	switch x := v.(type) {
+	case string:
+		*c = CipherSuite(x)
+	case int64:
+		*c = CipherSuite(strconv.FormatInt(x, 10))
+	default:
+		return fmt.Errorf("cipher_suite must be a string or an integer, got %T", v)
+	}
 	return nil
 }

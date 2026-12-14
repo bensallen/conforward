@@ -1,7 +1,7 @@
 // Package file writes console output to log files.
 //
 // Each console has a path from a template, such as
-// "{{.Host}}/{{.Year}}/{{.Month}}/{{.Host}}-{{.Date}}.log". Every flush
+// "{{ name }}/{{ year }}/{{ month }}/{{ name }}-{{ date }}.log". Every flush
 // interval the sink drains each console's ring cursor, formats the output
 // (optionally with a timestamp per line), and appends it to the file as one
 // compressed frame. There is no goroutine or write buffer per console; the
@@ -33,7 +33,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bensallen/conforward/pkg/bmcmap"
 	"github.com/bensallen/conforward/pkg/ring"
 )
 
@@ -47,12 +46,13 @@ type Source interface {
 // write before FlushMaxDelay.
 const flushMinBytes = 4 << 10
 
+// PathFunc returns a console's file path, relative to Root, given the
+// variables year, month, day, hour and date (YYYY-MM-DD) in Location.
+type PathFunc func(vars map[string]any) (string, error)
+
 // Config configures a Sink.
 type Config struct {
 	Root string
-	// Path is relative to Root. It sees bmcmap.Data plus Year, Month, Day,
-	// Hour, and Date (YYYY-MM-DD), in Location.
-	Path *bmcmap.Template
 	// Timestamps prefixes each line with its arrival time.
 	Timestamps bool
 	Location   *time.Location
@@ -107,7 +107,7 @@ type Sink struct {
 
 type console struct {
 	name string
-	data bmcmap.Data
+	path PathFunc
 	src  Source
 
 	mu      sync.Mutex
@@ -157,9 +157,6 @@ func New(cfg Config) (*Sink, error) {
 	if c.ext() == "" {
 		cfg.FlushMaxDelay = 0
 	}
-	if cfg.Path == nil || cfg.Path.String() == "" {
-		return nil, errors.New("file: path is required")
-	}
 	s := &Sink{
 		cfg:      cfg,
 		codec:    c,
@@ -184,11 +181,6 @@ func (s *Sink) retains() bool {
 	return s.cfg.MaxFiles > 0 || s.cfg.MaxAge > 0 || s.cfg.MaxTotalSize > 0
 }
 
-type pathData struct {
-	bmcmap.Data
-	Year, Month, Day, Hour, Date string
-}
-
 // Sentinels stand in for date fields to find the host directory and build
 // the file-matching pattern.
 var sentinels = []struct{ s, re string }{
@@ -199,32 +191,38 @@ var sentinels = []struct{ s, re string }{
 	{"\x00T\x00", `\d{4}-\d{2}-\d{2}`},
 }
 
-func (s *Sink) render(d bmcmap.Data, f func(i int) string) (string, error) {
-	p, err := s.cfg.Path.ExecuteWith(d.Host, pathData{d, f(0), f(1), f(2), f(3), f(4)})
+var dateVars = []string{"year", "month", "day", "hour", "date"}
+
+func render(name string, path PathFunc, f func(i int) string) (string, error) {
+	vars := make(map[string]any, len(dateVars))
+	for i, k := range dateVars {
+		vars[k] = f(i)
+	}
+	p, err := path(vars)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("file: path for %s: %w", name, err)
 	}
 	p = filepath.Clean(p)
 	if filepath.IsAbs(p) || p == "." || p == ".." || strings.HasPrefix(p, "../") {
-		return "", fmt.Errorf("file: path %q for %s must stay under the root", p, d.Host)
+		return "", fmt.Errorf("file: path %q for %s must stay under the root", p, name)
 	}
 	return p, nil
 }
 
-func (s *Sink) pathAt(d bmcmap.Data, t time.Time) (string, error) {
+func (s *Sink) pathAt(c *console, t time.Time) (string, error) {
 	t = t.In(s.cfg.Location)
-	return s.render(d, func(i int) string {
+	return render(c.name, c.path, func(i int) string {
 		return t.Format([]string{"2006", "01", "02", "15", "2006-01-02"}[i])
 	})
 }
 
 // Add registers a console. Its output is written from the next flush.
-func (s *Sink) Add(name string, d bmcmap.Data, src Source) error {
-	tmpl, err := s.render(d, func(i int) string { return sentinels[i].s })
+func (s *Sink) Add(name string, path PathFunc, src Source) error {
+	tmpl, err := render(name, path, func(i int) string { return sentinels[i].s })
 	if err != nil {
 		return err
 	}
-	c := &console{name: name, data: d, src: src, fmt: formatter{stamps: s.cfg.Timestamps, loc: s.cfg.Location}}
+	c := &console{name: name, path: path, src: src, fmt: formatter{stamps: s.cfg.Timestamps, loc: s.cfg.Location}}
 	c.hostDir = "."
 	if parts := strings.Split(tmpl, "/"); len(parts) > 1 {
 		i := slices.IndexFunc(parts, func(p string) bool { return strings.Contains(p, "\x00") })
@@ -242,7 +240,7 @@ func (s *Sink) Add(name string, d bmcmap.Data, src Source) error {
 	}
 	c.match = regexp.MustCompile("^" + re + "$")
 	if c.hostDir == "." && s.retains() && !s.warned.Swap(true) {
-		s.log.Warn("file sink: retention skipped; sinks.file.path needs a per-host directory", "path", s.cfg.Path.String())
+		s.log.Warn("file sink: retention skipped; sinks.file.path needs a per-host directory", "path", tmpl)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -431,7 +429,7 @@ func (s *Sink) emit(w *worker, c *console, t time.Time, f func([]byte) []byte) {
 // roll picks the file for output at t.
 func (s *Sink) roll(c *console, t time.Time) {
 	start, end := period(t, s.cfg.Location, s.cfg.Interval)
-	base, err := s.pathAt(c.data, start)
+	base, err := s.pathAt(c, start)
 	if err != nil {
 		// Add checked the template, but it can still fail for some dates,
 		// such as an if on .Year that renders an empty path.
