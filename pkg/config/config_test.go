@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bensallen/conforward/pkg/authz"
 	"github.com/bensallen/node_inventory/secret"
 )
 
@@ -394,5 +395,60 @@ func TestFilePathErrors(t *testing.T) {
 		if _, err := c.FilePath("n1")(map[string]any{}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want %q", src, err, want)
 		}
+	}
+}
+
+func TestPolicy(t *testing.T) {
+	y := `console:
+  mode: rw
+  authorized_keys_file: /a
+  policy:
+    - {nodes: '*', groups: [admins], access: rw}
+    - {nodes: '@login', users: [alice], access: rw}
+    - {nodes: 'n[1-2]', groups: [staff], access: ro}
+admin: {users: [root]}
+`
+	c, err := parseT(t, y, "'n[1-4]': {conforward: {enabled: false}}")
+	if err == nil || !strings.Contains(err.Error(), "console.policy[1]") {
+		t.Fatalf("unknown group: %v", err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "groups.yaml"), []byte("login: 'n[3-4]'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nodes.yaml"), []byte("'n[1-4]': {conforward: {enabled: false}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err = parseT(t, y+"inventory: "+dir+"\n", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.Policy()
+	alice := authz.Identity{User: "alice", Groups: []string{"staff"}}
+	tests := []struct {
+		id   authz.Identity
+		node string
+		want authz.Access
+	}{
+		{authz.Identity{User: "x", Groups: []string{"admins"}}, "anything", authz.RW},
+		{alice, "n3", authz.RW},
+		{alice, "n1", authz.RO},
+		{alice, "n5", authz.None},
+	}
+	for _, tt := range tests {
+		if got := p.Access(tt.id, tt.node); got != tt.want {
+			t.Errorf("Access(%s, %s) = %v, want %v", tt.id.User, tt.node, got, tt.want)
+		}
+	}
+	if !p.Admin(authz.Identity{User: "root"}) || p.Admin(alice) {
+		t.Error("admin")
+	}
+
+	c, err = parseT(t, "console: {mode: ro, authorized_keys_file: /a, policy: [{nodes: '*', users: [a], access: rw}]}", "n1: {conforward: {enabled: false}}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Policy().Access(authz.Identity{User: "a"}, "n1"); got != authz.RO {
+		t.Errorf("mode ro: %v", got)
 	}
 }

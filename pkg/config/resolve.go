@@ -7,9 +7,11 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/bensallen/conforward/pkg/authz"
 	"github.com/bensallen/node_inventory/inventory"
 	"github.com/bensallen/node_inventory/inventory/keys"
 	"github.com/bensallen/node_inventory/secret"
+	"github.com/bensallen/nodeset"
 )
 
 // Section is the inventory key holding a node's conforward settings.
@@ -55,13 +57,8 @@ func (c *Config) resolve(inv *inventory.Inventory) error {
 	if c.filePath, err = inv.Compile("sinks.file.path", c.Sinks.File.Path); err != nil {
 		errs.addf("sinks.file.path: %w", err)
 	}
-	for i, p := range c.Console.Policy {
-		if p.Nodes == "*" {
-			continue
-		}
-		if _, err := inv.Expand(p.Nodes); err != nil {
-			errs.addf("console.policy[%d]: %w", i, err)
-		}
+	if c.policy, err = c.buildPolicy(inv); err != nil {
+		errs.add(err)
 	}
 
 	base := builtinDefaults()
@@ -248,4 +245,25 @@ func parseCipherSuite(s string) (int, error) {
 		return 0, fmt.Errorf("ipmi.cipher_suite %q: want auto or one of 0-3, 15-17", s)
 	}
 	return n, nil
+}
+
+// buildPolicy expands the console policy's nodesets.
+func (c *Config) buildPolicy(inv *inventory.Inventory) (*authz.Policy, error) {
+	var errs errList
+	rules := make([]authz.Rule, len(c.Console.Policy))
+	for i, p := range c.Console.Policy {
+		r := authz.Rule{Users: p.Users, Groups: p.Groups}
+		r.Access, _ = authz.ParseAccess(p.Access) // checked by validate
+		if p.Nodes != "*" {
+			names, err := inv.Expand(p.Nodes)
+			if err != nil {
+				errs.addf("console.policy[%d]: %w", i, err)
+				continue
+			}
+			r.Nodes = nodeset.New(names...)
+		}
+		rules[i] = r
+	}
+	mode, _ := authz.ParseAccess(c.Console.Mode)
+	return authz.New(mode, rules, authz.Admin{Users: c.Admin.Users, Groups: c.Admin.Groups}), errs.err()
 }

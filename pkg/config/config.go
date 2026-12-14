@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bensallen/conforward/pkg/authz"
 	"github.com/bensallen/node_inventory/inventory"
 	"github.com/bensallen/node_inventory/secret"
 	"go.yaml.in/yaml/v3"
@@ -42,6 +43,7 @@ type Config struct {
 	filePath *inventory.Template
 	nodes    []Node
 	limits   limitTable
+	policy   *authz.Policy
 }
 
 // Shard is a static shard assignment.
@@ -208,6 +210,9 @@ func parse(b []byte, dir string) (*Config, error) {
 	}
 	return c, nil
 }
+
+// Policy returns the console access policy.
+func (c *Config) Policy() *authz.Policy { return c.policy }
 
 // Inv returns the loaded inventory.
 func (c *Config) Inv() *inventory.Inventory { return c.inv }

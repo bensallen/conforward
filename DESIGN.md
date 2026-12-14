@@ -660,7 +660,10 @@ admin:
   users: []
 ```
 
-The most permissive matching rule wins, capped by `mode`. Every attach,
+The most permissive matching rule wins, capped by `mode`. Rule nodesets
+(including inventory `@groups`) are expanded when the config loads or
+reloads; a check is a scan of the rules with a binary search per rule
+(about 0.8µs for 50 rules over 100k nodes, no allocations). Every attach,
 detach, RW keystroke session, and break is audit-logged (user, node, access,
 duration, bytes in), and an optional Kafka audit topic can receive it.
 
