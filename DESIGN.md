@@ -49,6 +49,7 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
 | `pkg/sink/file`           | Templated paths, rotation, compression, retention |
 | `pkg/sink/kafka`          | franz-go producer |
 | `pkg/frontend`            | Embedded SSH server, authz, session multiplexing |
+| `pkg/sshauth`             | SSH public key and certificate auth, authorized_keys options, host key |
 | `pkg/authz`               | Policy evaluation (user/group × nodeset → none/ro/rw) |
 | `pkg/client`              | Go client library (SSH transport) |
 | `pkg/shard`               | Node-to-instance assignment (weighted rendezvous hashing) |
@@ -652,7 +653,19 @@ it). When `conforward console` runs inside an ssh session, `~~` passes a
   or an `AuthorizedKeysCommand`-style hook such as `sss_ssh_authorizedkeys`),
   or **SSH CA certificates** where principals = usernames. Certificates are
   the recommended setup for sites with an SSH CA, because they need no
-  per-user key distribution.
+  per-user key distribution. The keys file (`%u` = user) is re-read on
+  every login. A missing host key is generated (ed25519, 0600) on first
+  start.
+- **authorized_keys options**: a key is never accepted with fewer
+  restrictions than its line states. `from=` (addresses, wildcards, and
+  CIDR; no host names, since there are no DNS lookups), `expiry-time=`,
+  `no-pty`/`restrict`/`pty`, and `no-touch-required` are enforced.
+  Options for features conforward never offers (forwarding, X11, tunnels,
+  user rc, `environment=`) are accepted and have no effect. Any other
+  option (`command=`, `verify-required`, `cert-authority`, unknown) makes
+  the line unusable, with a warning. Certificates may carry the
+  `source-address` critical option; any other critical option, including
+  `force-command`, is refused.
 - **Groups**: the union of NSS groups (`os/user`; see Build and cgo) and,
   for certificate logins, the `groups@conforward.github.io` cert extension
   (comma-separated). Groups are cached for 5 minutes.
