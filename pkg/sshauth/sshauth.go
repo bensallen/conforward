@@ -65,6 +65,12 @@ type Identity struct {
 
 type identityKey struct{}
 
+// Permissions returns ssh.Permissions holding id, for servers that
+// authenticate users another way.
+func Permissions(id *Identity) *ssh.Permissions {
+	return &ssh.Permissions{ExtraData: map[any]any{identityKey{}: id}}
+}
+
 // FromPermissions returns the Identity stored by Authenticate, or nil.
 func FromPermissions(p *ssh.Permissions) *Identity {
 	if p == nil {
@@ -221,12 +227,12 @@ func (a *Authenticator) key(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Perm
 				a.log.Info("authorized key refused", "source", from, "user", conn.User(), "fingerprint", ssh.FingerprintSHA256(k), "err", err)
 				continue
 			}
-			p := &ssh.Permissions{ExtraData: map[any]any{identityKey{}: &Identity{
+			p := Permissions(&Identity{
 				User:        conn.User(),
 				Method:      "key",
 				Fingerprint: ssh.FingerprintSHA256(k),
 				PTY:         o.PTY,
-			}}}
+			})
 			if o.NoTouch {
 				p.Extensions = map[string]string{"no-touch-required": ""}
 			}

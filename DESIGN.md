@@ -50,6 +50,7 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
 | `pkg/sink/kafka`          | franz-go producer |
 | `pkg/frontend`            | Embedded SSH server, authz, session multiplexing |
 | `pkg/sshauth`             | SSH public key and certificate auth, authorized_keys options, host key |
+| `pkg/wire`                | Frontend commands, channel names, payloads, and replies shared with `pkg/client` |
 | `pkg/authz`               | Policy evaluation (user/group × nodeset → none/ro/rw) |
 | `pkg/client`              | Go client library (SSH transport) |
 | `pkg/shard`               | Node-to-instance assignment (weighted rendezvous hashing) |
@@ -337,7 +338,7 @@ which instance owns a node. Instances never authenticate to each other.
 - Plain `ssh`: the session prints `node01 is served by cf2.example:2222` on
   stderr and exits with status 3.
 - Library: the channel open is rejected with a structured reason
-  (`redirect {"node":"node01","addr":"cf2.example:2222"}`). `pkg/client`
+  (`redirect {"node":"node01","owner":"cf2.example:2222"}`). `pkg/client`
   dials the owner with the same credentials and retries once, so the user
   needs access to every instance (same SSH CA or keys, same policy).
 - Multi-node `tail` and `nodes`/`status` fan out from the client to each
@@ -640,7 +641,13 @@ Transport is an embedded SSH server (`x/crypto/ssh`), so stock `ssh` works:
 ssh -p 2222 conforward.example node01          # attach, policy decides ro/rw
 ssh -p 2222 conforward.example ro node01       # force read-only
 ssh -p 2222 conforward.example 'tail -n 200 node[01-04]'
+ssh -p 2222 conforward.example help            # all commands
 ```
+
+`tail -n N` prints the last N lines (default 10), and `-c N` the last N
+bytes, of the scrollback the ring retains; `-f` then follows. With several
+nodes each line is prefixed `node: `. Lines can come from a later
+Kafka-backed scrollback once that exists.
 
 `conforward console node01` wraps this with escape handling (`~.` detach,
 `~B` break, `~?` help, `~w` who, `~F` takeover), a scrollback replay option,
@@ -668,7 +675,8 @@ it). When `conforward console` runs inside an ssh session, `~~` passes a
   `force-command`, is refused.
 - **Groups**: the union of NSS groups (`os/user`; see Build and cgo) and,
   for certificate logins, the `groups@conforward.github.io` cert extension
-  (comma-separated). Groups are cached for 5 minutes.
+  (comma-separated). Groups are looked up once per SSH connection and not
+  cached; NSS (e.g. sssd) does its own caching.
 - **Policy**:
 
 ```yaml
@@ -713,8 +721,8 @@ observe", and `~F` forces takeover if policy allows.
 ### Admin commands
 
 Users in `admin.groups` or `admin.users` can run these. They are control
-requests on the same SSH connection (exec for plain ssh, global requests
-for the library), take nodesets, and are audit-logged.
+commands on the same SSH connection (exec for plain ssh, a channel per
+command for the library), take nodesets, and are audit-logged.
 
 | Command | Effect |
 |---------|--------|
@@ -755,24 +763,37 @@ for rec := range r.Tail(ctx, logs.Query{Nodes: "node[001-004]"}) { ... }
   checked each time a channel opens.
 - Two channel types, served by the same handler:
   - `session` (stock OpenSSH): `exec`/`shell` with a command string
-    (`node01`, `ro node01`, `tail ...`).
-  - `console@conforward.github.io` (library): a structured open payload
-    `{node, mode, replay_bytes}`. It supports channel requests
-    `mode@conforward.github.io` (switch between ro and rw),
-    `takeover@conforward.github.io`, and `who@conforward.github.io`.
+    (`node01`, `ro node01`, `tail ...`). Words split on spaces with no
+    quoting; nodesets don't need it.
+  - `attach@conforward.github.io` (library): JSON open payload
+    `{node, mode, replay}`. It supports channel requests
+    `mode@conforward.github.io` (`{"mode":"ro"|"rw"}`) and
+    `takeover@conforward.github.io`.
 - RFC 4335 `break` is the serial break. OpenSSH's own `~B` sends it, so
   plain `ssh` users get break for free.
 - Console bytes go on stdout, and service events (BMC lost, user joined,
-  mode changed, replay boundary) go on extended data (stderr). That keeps
-  `ssh svc node01 > file` clean. `exit-status` reports why a session ended.
+  mode changed, replay boundary) go on extended data (stderr): text lines
+  prefixed `[conforward]` for plain ssh, JSON lines for the library. That
+  keeps `ssh svc node01 > file` clean. `exit-status` reports why a session
+  ended: 0 ok, 1 error, 2 usage, 3 redirect, 4 denied, 5 kicked. EOF on
+  input doesn't detach, so `ssh svc ro node01 </dev/null` keeps streaming.
+- A policy reload closes sessions and `tail -f` that lost access (status
+  4) and demotes writers that lost rw. A kick or revoke reaches a client
+  that stopped reading by closing its channel after 5s.
 - Per-channel windows mean a stalled viewer only stalls its own channel. Its
   ring cursor falls behind and drops old data, and the collector is never
   blocked.
 - Limits: channels per connection and per user, so full windows (up to about
-  2 MiB each) can't blow up memory.
-- Control RPCs (`nodes`, `status`, and the admin commands) run as global
-  requests from the library, and as `exec` commands for plain ssh, with
-  JSON output. No gRPC dependency.
+  2 MiB each) can't blow up memory; unauthenticated handshakes (128, 30s
+  timeout), since they may run the keys command; 4 KiB exec commands and
+  open payloads; 10000 consoles per `tail -f`. Keepalives drop clients
+  that stop answering.
+- Control commands (`nodes`, `status`, `tail`, and the admin commands) are
+  one channel type each from the library (`nodes@conforward.github.io`,
+  ...) with a JSON open payload, and `exec` commands for plain ssh. Both
+  stream JSON lines, then `exit-status`. Global requests were rejected
+  because their replies are a single message, capped near 256 KiB. No
+  gRPC dependency.
 - Nodes owned by another instance get a redirect (see Scale-out). There is
   no instance-to-instance proxying in v1.
 - The session core (ring cursor, input, break, mode, events) sits behind a
