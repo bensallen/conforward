@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ type fakeChannel struct {
 	reqs    []string
 	closed  bool
 	stall   chan struct{} // writes wait for this to close
+	waiting atomic.Int32  // writes waiting on stall
 	failErr error
 }
 
@@ -34,6 +36,7 @@ func newFakeChannel() *fakeChannel {
 }
 
 func (c *fakeChannel) write(b *bytes.Buffer, p []byte) (int, error) {
+	c.waiting.Add(1)
 	<-c.stall
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -116,9 +119,11 @@ func TestStreamStalled(t *testing.T) {
 	ch := newFakeChannel()
 	ch.stall = make(chan struct{})
 	st := testStream(ch, true, false)
-	for range eventQueue + 2 {
+	// Fill the queue behind a writer blocked on the first event.
+	waitFor(t, "full queue behind a blocked writer", func() bool {
 		st.tryEvent(wire.Event{Type: wire.EventNotice}) // drops once full
-	}
+		return ch.waiting.Load() > 0 && len(st.events) == eventQueue
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	st.event(ctx, wire.Event{Type: wire.EventNotice}) // full: returns on ctx
