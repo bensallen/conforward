@@ -421,10 +421,19 @@ sinks:
   are separate records with an empty value and an `event` header (plus
   `reason`), so consumers can ignore or use them.
 - Retention and compaction are topic config, left to operators.
-- Batching: `linger 50ms`, `zstd` compression, idempotent producer. When
-  Kafka is down, records buffer up to `max_buffered_bytes` and then drop
-  oldest per console (counted). A Kafka outage never stalls collection or the
-  file sink.
+- Batching: every `linger` (50ms) the sink reads each console's ring cursor
+  and produces one record per ring entry, with `zstd` compression and the
+  idempotent producer. The ring is the buffer: while `max_buffered_bytes`
+  are awaiting acknowledgement (a Kafka outage, say), the sink stops reading
+  cursors, the rings drop their oldest output, and once the sink catches up
+  it produces a `lost` event with the byte count. A Kafka outage never
+  stalls collection or the file sink.
+- `ts` is RFC 3339 with nanoseconds, UTC; the record timestamp is the same
+  time, which Kafka truncates to milliseconds. `offset` is the ring offset
+  of the first byte, so consumers can detect gaps.
+- Measured: a collection pass costs about 0.64µs per record (10k consoles
+  with one line each, discarding broker), so one core keeps up with 100k
+  consoles at about 15 records/s each.
 
 ```yaml
 sinks:
