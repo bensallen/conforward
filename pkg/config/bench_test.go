@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -26,13 +27,22 @@ defaults:
   ssh: {user: root, known_hosts: /kh, auth: {password: {credential: bmc}}}
 `)
 	b.ReportAllocs()
+	var c *Config
+	var before, after runtime.MemStats
 	for b.Loop() {
-		c, err := Parse(y)
-		if err != nil {
+		c = nil
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		var err error
+		if c, err = Parse(y); err != nil {
 			b.Fatal(err)
 		}
 		if len(c.Nodes()) != 114000 {
 			b.Fatal(len(c.Nodes()))
 		}
 	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	b.ReportMetric(float64(after.HeapAlloc-before.HeapAlloc)/1e6, "retained-MB")
+	runtime.KeepAlive(c)
 }
