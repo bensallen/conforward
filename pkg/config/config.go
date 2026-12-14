@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/bensallen/conforward/pkg/authz"
+	"github.com/bensallen/conforward/pkg/shard"
 	"github.com/bensallen/node_inventory/inventory"
 	"github.com/bensallen/node_inventory/secret"
 	"go.yaml.in/yaml/v3"
@@ -44,13 +45,61 @@ type Config struct {
 	nodes    []Node
 	limits   limitTable
 	policy   *authz.Policy
+	shard    *shard.Map
 }
 
-// Shard is a static shard assignment.
+// Shard assigns nodes to instances by weighted rendezvous hashing over
+// Members (see pkg/shard).
 type Shard struct {
-	Index   int      `yaml:"index"`
-	Count   int      `yaml:"count"`
-	Members []string `yaml:"members"`
+	// Self is this instance's member name. Empty matches the host name
+	// against Members.
+	Self    string        `yaml:"self"`
+	Members []ShardMember `yaml:"members"`
+}
+
+// ShardMember is one instance: a name string, or a mapping with name and
+// optional weight and nodes.
+type ShardMember struct {
+	// Name is the client-facing address, e.g. cf1.example:2222.
+	Name string
+	// Weight is the relative share, default 1. Zero drains the member.
+	Weight float64
+	// Nodes limits the member to a nodeset; empty allows every node.
+	Nodes string
+}
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (m *ShardMember) UnmarshalYAML(n *yaml.Node) error {
+	out := ShardMember{Weight: 1}
+	switch n.Kind {
+	case yaml.ScalarNode:
+		out.Name = n.Value
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			if v.Kind != yaml.ScalarNode {
+				return fmt.Errorf("line %d: shard member %s must be a scalar", v.Line, k.Value)
+			}
+			var err error
+			switch k.Value {
+			case "name":
+				out.Name = v.Value
+			case "weight":
+				err = v.Decode(&out.Weight)
+			case "nodes":
+				out.Nodes = v.Value
+			default:
+				return fmt.Errorf("line %d: field %s not found in shard member", k.Line, k.Value)
+			}
+			if err != nil {
+				return err
+			}
+		}
+	default:
+		return fmt.Errorf("line %d: shard member must be a string or a mapping", n.Line)
+	}
+	*m = out
+	return nil
 }
 
 // Limit applies to every console on one BMC.
@@ -213,6 +262,9 @@ func parse(b []byte, dir string) (*Config, error) {
 
 // Policy returns the console access policy.
 func (c *Config) Policy() *authz.Policy { return c.policy }
+
+// ShardMap returns the shard layout, or nil without a shard section.
+func (c *Config) ShardMap() *shard.Map { return c.shard }
 
 // Inv returns the loaded inventory.
 func (c *Config) Inv() *inventory.Inventory { return c.inv }

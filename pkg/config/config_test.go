@@ -12,6 +12,7 @@ import (
 
 	"github.com/bensallen/conforward/pkg/authz"
 	"github.com/bensallen/node_inventory/secret"
+	"github.com/bensallen/nodeset"
 )
 
 func init() {
@@ -164,8 +165,10 @@ func TestParseErrors(t *testing.T) {
 	}{
 		{"unknown key", "nope: 1", "field nope not found"},
 		{"bad duration", "defaults: {reconnect: {min: soon}}", "invalid duration"},
-		{"shard range", "shard: {index: 2, count: 2}", "0 <= index < count"},
-		{"shard members", "shard: {index: 0, count: 2, members: [a]}", "members lists 1"},
+		{"shard member key", "shard: {members: [{name: a, port: 1}]}", "field port not found in shard member"},
+		{"shard member list", "shard: {members: [[a]]}", "must be a string or a mapping"},
+		{"shard member nested", "shard: {members: [{name: [a]}]}", "must be a scalar"},
+		{"shard weight", "shard: {members: [{name: a, weight: lots}]}", "cannot unmarshal"},
 		{"negative limit", "bmc_limits: {default: {max_sessions: -1}}", "must not be negative"},
 		{"timestamps", "sinks: {file: {timestamps: epoch}}", "sinks.file.timestamps"},
 		{"tz", "sinks: {file: {timestamp_tz: mars}}", "timestamp_tz"},
@@ -310,7 +313,7 @@ func TestRestartRequired(t *testing.T) {
 	changed, _ := Load("testdata/example.yaml")
 	changed.Console.Listen = ":2223"
 	changed.Sinks.Kafka.Brokers = []string{"other:9093"}
-	changed.Shard.Index = 1
+	changed.Shard.Self = "cf2.example:2222"
 	changed.Console.Policy = nil
 	got := RestartRequired(old, changed)
 	want := []string{"shard", "console.listen", "sinks.kafka"}
@@ -450,5 +453,70 @@ admin: {users: [root]}
 	}
 	if got := c.Policy().Access(authz.Identity{User: "a"}, "n1"); got != authz.RO {
 		t.Errorf("mode ro: %v", got)
+	}
+}
+
+func TestShard(t *testing.T) {
+	nodes := "'n[1-40]': {bmc: '{{ name }}-bmc'}\n"
+	cf3, _ := nodeset.Parse("n[1-20]")
+	all := map[string]bool{}
+	for _, self := range []string{"cfhost:2222", "cf2:2222", "cf3:2222"} {
+		y := sshOK + "shard:\n  self: " + self + "\n  members: [cfhost:2222, cf2:2222, {name: cf3:2222, weight: 2, nodes: 'n[1-20]'}]\ncollect: 'n[1-40]'\n"
+		if self == "cfhost:2222" {
+			y = strings.Replace(y, "  self: cfhost:2222\n", "", 1) // matched by host name
+		}
+		c, err := parseT(t, y, nodes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := c.ShardMap()
+		if m.Self() != self {
+			t.Errorf("Self = %s, want %s", m.Self(), self)
+		}
+		for _, n := range c.Nodes() {
+			if all[n.Name] {
+				t.Errorf("%s collected twice", n.Name)
+			}
+			all[n.Name] = true
+			if o, _ := m.Owner(n.Name, n.BMC); o != self {
+				t.Errorf("%s: owner %s, collected by %s", n.Name, o, self)
+			}
+			if self == "cf3:2222" && !cf3.Contains(n.Name) {
+				t.Errorf("%s collected by cf3 outside its nodes", n.Name)
+			}
+		}
+		if len(c.Nodes()) == 0 {
+			t.Errorf("%s collects nothing", self)
+		}
+	}
+	if len(all) != 40 {
+		t.Errorf("collected %d of 40 nodes", len(all))
+	}
+
+	c, err := parseT(t, sshOK+"collect: 'n[1-40]'", nodes)
+	if err != nil || c.ShardMap() != nil || len(c.Nodes()) != 40 {
+		t.Errorf("no shard section: %v %v", c.ShardMap(), err)
+	}
+
+	tests := []struct {
+		name, yaml, want string
+	}{
+		{"bad nodes", "shard: {self: a, members: [a, {name: b, nodes: '@nope'}]}", "shard.members[1]"},
+		{"no host match", "shard: {members: [a, b]}", "host cfhost matches no member"},
+		{"not a member", "shard: {self: c, members: [a, b]}", `self "c" is not a member`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := parseT(t, tt.yaml, nodes); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+
+	old := hostname
+	hostname = func() (string, error) { return "", errors.New("no") }
+	defer func() { hostname = old }()
+	if _, err := parseT(t, "shard: {members: [a]}", nodes); err == nil || !strings.Contains(err.Error(), "set shard.self") {
+		t.Errorf("hostname error: %v", err)
 	}
 }

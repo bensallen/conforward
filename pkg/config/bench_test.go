@@ -8,6 +8,15 @@ import (
 )
 
 func BenchmarkParse100k(b *testing.B) {
+	b.Run("unsharded", func(b *testing.B) { benchParse(b, "", 114000) })
+	b.Run("shard-1-of-10", func(b *testing.B) {
+		benchParse(b, "shard: {self: cf1:2222, members: [cf1:2222, cf2:2222, cf3:2222, cf4:2222, cf5:2222, cf6:2222, cf7:2222, cf8:2222, cf9:2222, cf10:2222]}\n", 0)
+	})
+}
+
+// benchParse parses 114k nodes; want is the expected node count, or 0 to
+// skip the check.
+func benchParse(b *testing.B, extra string, want int) {
 	dir := b.TempDir()
 	nodes := `
 'node[000001-050000]':
@@ -25,7 +34,7 @@ inventory: ` + dir + `
 collect: 'node[000001-050000],x[1000-1249]c[0-7]s[0-7]b0n[0-3]'
 defaults:
   ssh: {user: root, known_hosts: /kh, auth: {password: {credential: bmc}}}
-`)
+` + extra)
 	b.ReportAllocs()
 	var c *Config
 	var before, after runtime.MemStats
@@ -37,7 +46,7 @@ defaults:
 		if c, err = Parse(y); err != nil {
 			b.Fatal(err)
 		}
-		if len(c.Nodes()) != 114000 {
+		if want > 0 && len(c.Nodes()) != want {
 			b.Fatal(len(c.Nodes()))
 		}
 	}

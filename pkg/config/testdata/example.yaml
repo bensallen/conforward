@@ -4,9 +4,10 @@ inventory: inventory
 collect: '@compute,@cray,@login'
 
 shard:
-  index: 0
-  count: 2
-  members: [cf1.example:2222, cf2.example:2222]
+  self: cf1.example:2222
+  members:
+    - cf1.example:2222
+    - {name: cf2.example:2222, weight: 0, nodes: '@compute'}
 
 defaults:
   reconnect: { min: 2s, max: 10m }

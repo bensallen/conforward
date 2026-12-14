@@ -38,14 +38,6 @@ func (c *Config) validate() error {
 	if c.Inventory == "" || c.Collect == "" {
 		errs.addf("inventory and collect are required")
 	}
-	if s := c.Shard; s != nil {
-		if s.Count < 1 || s.Index < 0 || s.Index >= s.Count {
-			errs.addf("shard: need 0 <= index < count, got index %d count %d", s.Index, s.Count)
-		}
-		if len(s.Members) > 0 && len(s.Members) != s.Count {
-			errs.addf("shard: members lists %d instances, count is %d", len(s.Members), s.Count)
-		}
-	}
 	for key, l := range c.BMCLimits {
 		if l.MaxSessions < 0 || l.LoginInterval < 0 {
 			errs.addf("bmc_limits[%s]: values must not be negative", key)

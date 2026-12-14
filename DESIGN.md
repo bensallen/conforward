@@ -51,7 +51,7 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
 | `pkg/frontend`            | Embedded SSH server, authz, session multiplexing |
 | `pkg/authz`               | Policy evaluation (user/group × nodeset → none/ro/rw) |
 | `pkg/client`              | Go client library (SSH transport) |
-| `pkg/shard`               | Node-to-instance assignment (static shards in v1) |
+| `pkg/shard`               | Node-to-instance assignment (weighted rendezvous hashing) |
 | `cmd/conforwardd`         | Daemon |
 | `cmd/conforward`          | User CLI: `console`, `logs`, `status`, `nodes`, and admin commands |
 | `pkg/mock/...`, `cmd/mockbmc` | Mock BMCs (done) |
@@ -288,26 +288,46 @@ the double-bridged form.
 
 ## Scale-out
 
-Three options, from simplest up:
+Assignment uses weighted rendezvous hashing (Schindelhauer and Schomaker's
+logarithmic method) over a member list. Every member scores each node's BMC
+endpoint, and the best score owns the node. The key is the BMC endpoint, so
+consoles that share a BMC stay in one process with its session limits and
+backoff.
 
-1. **Static sharding (v1)**: each instance's config lists its own nodeset,
-   or a shared config sets `shard: {index: N, count: M}` and the instance
-   takes nodes where `hash(key) % M == N`. The key is the BMC endpoint,
-   which equals the node for one-console BMCs. That keeps chassis-wide
-   session limits and backoff in one process. Deterministic, with no
-   coordination. Rebalancing means a config change.
-2. **Rendezvous hashing over a live member list**: instances find each other
-   via a Kafka topic heartbeat or DNS SRV. Each node goes to the
-   highest-scoring live member, so losing an instance moves only its nodes.
-3. **Kafka consumer-group assignment**: a compacted `conforward.nodes` topic
-   with one partition per shard bucket. Instances join a consumer group and
-   own the nodes in their assigned partitions, which gives rebalancing and
-   failover for free.
+- Adding, removing, or reweighting a member moves only nodes to or from that
+  member. Member order doesn't matter. A failed member's nodes spread evenly
+  over the rest.
+- `weight` (default 1) sets a member's share; lowering it in steps drains a
+  member gradually, and 0 drains it fully.
+- `nodes` limits a member to a nodeset, e.g. the rows whose management
+  network it can reach. Each node goes to the best-scoring member allowed
+  to collect it, so moves stay minimal.
+- The hash is fixed and pinned by golden tests: FNV-1a 64 of the key and of
+  each member name, each finished with splitmix64, scored as
+  `mix(key ^ member)`. With equal weights, scores compare as integers, so
+  every architecture agrees exactly; otherwise the score is
+  `-ln(u) / weight` with `u` in (0, 1).
+- The layout fingerprint (a hash of members, weights, and nodes) appears in
+  logs, metrics, and Kafka connect events, so instances with different
+  layouts are easy to spot.
+- Cost: about 33ns per lookup with 10 equal members (95ns weighted), with
+  no allocations. Each instance resolves only the nodes it owns: loading
+  114k nodes as 1 of 10 members takes 0.11s and keeps 27 MB, against 0.14s
+  and 46 MB unsharded.
 
-Decision: ship (1) in v1, and design the `pkg/shard` interface so (2) or (3)
-can be added. A BMC usually allows only one SOL session, so two instances
-must never collect the same node. (2) and (3) need a short grace period plus
-"busy → don't steal" during handover.
+v1 is static: every instance gets the same `shard` section, and changing it
+needs a restart. Dynamic membership later feeds the same function a live
+member list (heartbeats on a compacted Kafka topic, as Tinybird does with
+Redis), so a static change and a live failure behave the same. Membership
+is then only eventually consistent, so two instances can briefly both claim
+a node: handover needs a grace period plus "busy → don't steal", and
+`steal: true` must not be the default there. The ranked score list gives
+each node a defined next owner, for failover or a later warm standby.
+
+Considered and rejected: `hash % count` (a count change moves nearly every
+node), jump hash (removing a middle member moves ~60%), hash rings (need
+~1000 points per member to balance), Maglev (moves some unrelated nodes),
+and CARP weights (reweighting moves unrelated nodes).
 
 Frontend routing (v1): redirect, no proxying. Every instance has the same
 shard map in config (`shard.members`), so any instance can tell a client
@@ -324,10 +344,15 @@ which instance owns a node. Instances never authenticate to each other.
 
 ```yaml
 shard:
-  index: 0
-  count: 3
-  members: [cf1.example:2222, cf2.example:2222, cf3.example:2222]  # index order
+  self: cf2.example:2222     # optional; default: the member matching the host name
+  members:
+    - cf1.example:2222
+    - {name: cf2.example:2222, weight: 0.5}
+    - {name: cf3.example:2222, nodes: '@row1,@row2'}
 ```
+
+Without `self`, the host name must match exactly one member, either fully
+or by its first label when the host name has no domain.
 
 Proxying (one hop through the instance the user connected to) is possible
 later, but it needs instance-to-instance auth (a service SSH key or cert,
@@ -602,7 +627,7 @@ the error is logged.
   connect), `bmc_limits`, console policy and admin groups (existing
   sessions are re-checked and dropped or downgraded to RO if they lost
   access), and file sink paths and retention.
-- Needs a restart: listen addresses, host key, shard index/count/members,
+- Needs a restart: listen addresses, host key, `shard`,
   Kafka connection settings. A reload that changes these logs a warning and
   ignores them.
 
@@ -917,7 +942,8 @@ deterministically.
 
 1. **Groups**: cgo `os/user` (glibc NSS) in RPM builds, pure Go with
    `CGO_ENABLED=0`. Documented in Build and cgo.
-2. **Sharding**: static shards in v1.
+2. **Sharding**: weighted rendezvous hashing over a static member list in
+   v1; dynamic membership later uses the same function.
 3. **Cross-instance attach**: redirect, no proxying, in v1.
 4. **File timestamps**: RFC 3339 prefix per line by default,
    `timestamps: none` to disable. Events are written as their own lines.

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/bensallen/conforward/pkg/authz"
+	"github.com/bensallen/conforward/pkg/shard"
 	"github.com/bensallen/node_inventory/inventory"
 	"github.com/bensallen/node_inventory/inventory/keys"
 	"github.com/bensallen/node_inventory/secret"
@@ -59,6 +60,9 @@ func (c *Config) resolve(inv *inventory.Inventory) error {
 	}
 	if c.policy, err = c.buildPolicy(inv); err != nil {
 		errs.add(err)
+	}
+	if c.shard, err = c.buildShard(inv); err != nil {
+		return err
 	}
 
 	base := builtinDefaults()
@@ -123,6 +127,9 @@ func (c *Config) resolveNode(inv *inventory.Inventory, name string, base *Settin
 	var bmc keys.BMC
 	if err := in.DecodeKeys(&bmc); err != nil {
 		return Node{}, false, err
+	}
+	if c.shard != nil && bmc.Host != "" && !c.shard.Mine(name, bmc.Host) {
+		return Node{}, false, nil
 	}
 	s := *base
 	if in.Has(Section) {
@@ -266,4 +273,33 @@ func (c *Config) buildPolicy(inv *inventory.Inventory) (*authz.Policy, error) {
 	}
 	mode, _ := authz.ParseAccess(c.Console.Mode)
 	return authz.New(mode, rules, authz.Admin{Users: c.Admin.Users, Groups: c.Admin.Groups}), errs.err()
+}
+
+// buildShard builds the shard map, expanding member nodesets.
+func (c *Config) buildShard(inv *inventory.Inventory) (*shard.Map, error) {
+	if c.Shard == nil {
+		return nil, nil
+	}
+	members := make([]shard.Member, len(c.Shard.Members))
+	for i, x := range c.Shard.Members {
+		members[i] = shard.Member{Name: x.Name, Weight: x.Weight}
+		if x.Nodes != "" {
+			names, err := inv.Expand(x.Nodes)
+			if err != nil {
+				return nil, fmt.Errorf("shard.members[%d]: %w", i, err)
+			}
+			members[i].Nodes = nodeset.New(names...)
+		}
+	}
+	self := c.Shard.Self
+	if self == "" {
+		host, err := hostname()
+		if err != nil {
+			return nil, fmt.Errorf("shard: %w; set shard.self", err)
+		}
+		if self, err = shard.MatchHost(members, host); err != nil {
+			return nil, err
+		}
+	}
+	return shard.New(members, self)
 }
