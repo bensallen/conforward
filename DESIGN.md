@@ -1,10 +1,16 @@
 # conforward design
 
-Status: **design agreed, implementation in progress**. Implemented: the mock
-BMCs (`pkg/mock/...`, `cmd/mockbmc`), `pkg/config` (on
-`github.com/bensallen/node_inventory`), `pkg/collector` with the `sshcon`, `ipmisol`, and `wscon`
-collectors, `pkg/ring`, and `pkg/sink/file`. Decisions are listed
-at the end, along with the remaining open questions.
+Status: the design is agreed. Implementation is in progress.
+
+- Implemented: the mock BMCs (`pkg/mock/...`, `cmd/mockbmc`),
+  `pkg/config` (on `github.com/bensallen/node_inventory`), `pkg/collector`
+  with the `sshcon`, `ipmisol` and `wscon` collectors, `pkg/ring`,
+  `pkg/sink/file`, `pkg/sink/kafka`, `pkg/authz`, `pkg/shard`,
+  `pkg/sshauth`, `pkg/frontend` and `pkg/wire`.
+- Not implemented: `cmd/conforwardd`, `pkg/client`, `cmd/conforward`,
+  metrics, audit and packaging.
+
+Decisions and open questions are at the end.
 
 ## Goals
 
@@ -18,8 +24,9 @@ at the end, along with the remaining open questions.
   built on that library.
 - Accept nodeset syntax (`github.com/bensallen/nodeset`) everywhere a node
   list is taken.
-- Pure-Go dependencies, with no exec of `ipmitool`/`ssh`. The only cgo use
-  is optional group lookup through glibc NSS (see Build and cgo).
+- Pure-Go dependencies. conforward does not run `ipmitool` or `ssh`. The
+  only cgo use is optional group lookup through glibc NSS (see Build and
+  cgo).
 
 Non-goals for v1: power control, SEL/sensor collection, a web UI.
 
@@ -38,12 +45,12 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
              conforward logs (Kafka search/tail, file read)
 ```
 
-| Package (proposed)        | Purpose |
+| Package                   | Purpose |
 |---------------------------|---------|
 | `pkg/config`              | YAML schema, defaults, validation; resolves nodes from the inventory |
 | `pkg/collector`           | `Collector` interface plus supervisor (reconnect, backoff, state) |
 | `pkg/collector/sshcon`    | SSH console client (OpenBMC, generic) |
-| `pkg/collector/ipmisol`   | IPMI SOL client wrapper around go-ipmi |
+| `pkg/collector/ipmisol`   | IPMI SOL client on go-ipmi |
 | `pkg/collector/wscon`     | OpenBMC websocket console client (mTLS or Basic auth) |
 | `pkg/ring`                | Per-console byte ring with timestamps, events, and absolute offsets |
 | `pkg/sink/file`           | Templated paths, rotation, compression, retention |
@@ -56,12 +63,12 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
 | `pkg/shard`               | Node-to-instance assignment (weighted rendezvous hashing) |
 | `cmd/conforwardd`         | Daemon |
 | `cmd/conforward`          | User CLI: `console`, `logs`, `status`, `nodes`, and admin commands |
-| `pkg/mock/...`, `cmd/mockbmc` | Mock BMCs (done) |
+| `pkg/mock/...`, `cmd/mockbmc` | Mock BMCs |
 
 ## Collector
 
-Implemented in `pkg/collector`. Each protocol package provides a `Dialer`;
-the supervisor owns the reconnect loop.
+Implemented in `pkg/collector`. Each protocol package provides a `Dialer`.
+The supervisor owns the reconnect loop.
 
 ```go
 type Dialer interface {
@@ -76,25 +83,27 @@ type Conn interface {
 }
 ```
 
-`Dial` and `Run` wrap `ErrAuth`, `ErrHostKey`, or `ErrBusy` to classify
-failures. A supervisor per console handles reconnects with jittered
-exponential backoff (1s up to 5m by default, waits drawn from [d/2, d]).
-The backoff resets once a session has stayed up for 30s.
+`Dial` and `Run` wrap `ErrAuth`, `ErrHostKey` or `ErrBusy` to classify
+failures. Each console has one supervisor. The supervisor reconnects with
+jittered exponential backoff: 1s to 5m by default, with each wait drawn
+from [d/2, d]. The backoff resets after a session stays up for 30s.
 
 - States: `connecting`, `up`, `backoff`, `auth-failed`, `busy`,
-  `host-key-changed`, `stopped`. `ErrAuth` and `ErrHostKey` wait the full
-  maximum backoff so a bad password doesn't lock out the BMC account.
-  `ErrHostKeyChanged` doesn't retry at all until `Reconnect()`.
-- Connect and disconnect (with reason) go to the `Output` as events, not as
-  console bytes. `Status()` reports state, last error, connect count, bytes
-  in, and last data time.
+  `host-key-changed`, `stopped`. After `ErrAuth` or `ErrHostKey` the
+  supervisor waits the full maximum backoff, so a bad password does not
+  lock out the BMC account. After `ErrHostKeyChanged` it does not retry
+  until `Reconnect()`.
+- Connect and disconnect events, with a reason, go to the `Output` as
+  events, not as console bytes. `Status()` reports state, last error,
+  connect count, bytes in and last data time.
 - `Reconnect()` drops the session and skips the backoff (admin
   `reconnect`).
-- A shared `Limiter` enforces `bmc_limits` per BMC endpoint: max concurrent
-  sessions and a minimum interval between login starts. Limits are read on
-  each acquire, so a reload applies to later logins.
-- Credentials are read through funcs on each dial, so a rotated password
-  file takes effect at the next connect.
+- A shared `Limiter` enforces `bmc_limits` per BMC endpoint: maximum
+  concurrent sessions, and a minimum interval between login starts. The
+  limiter reads the limits on each acquire, so a reload applies to later
+  logins.
+- The dialer reads credentials through functions on each dial. A rotated
+  password file takes effect at the next connect.
 
 ### SSH
 
@@ -108,57 +117,61 @@ The backoff resets once a session has stayed up for 30s.
     appended to `tofu_file`. conforward never writes `known_hosts`, which
     stays operator-managed. The TOFU file is the one piece of runtime
     state outside the config files.
-  - `off`: any key (labs only).
-  A key that differs from the one on record, in either file, is not
-  connected to or retried. Status shows `host-key-changed` with
-  `host key changed: SHA256:old → SHA256:new`, and it is logged and
-  counted. `conforward rekey NODESET` removes the hosts from the TOFU file
-  and reconnects; for a `known_hosts` entry, fix the file and run
-  `reconnect`. A reload rereads both files.
-- OpenBMC exposes the host console on port 2200 via `obmc-console-server`
-  and dropbear. The first data after connect is the host console stream. No
-  PTY is needed, but we request one so the BMC side doesn't line-buffer.
-  Break is sent as an RFC 4335 `break` request. Generic SSH devices
-  (terminal servers, iDRAC `console com2`, iLO `vsp`) get an optional
-  `command:` and expect-style login steps.
-- Keepalives use `keepalive@openssh.com` every 30s, and a connection is
-  dropped after 3 misses.
+  - `off`: any key. Use only in labs.
+  If a key differs from the key on record in either file, the collector
+  does not connect and does not retry. Status shows `host-key-changed`
+  with `host key changed: SHA256:old → SHA256:new`. The daemon logs and
+  counts the event. `conforward rekey NODESET` removes the hosts from the
+  TOFU file and reconnects. For a `known_hosts` entry, fix the file and
+  run `reconnect`. A reload rereads both files.
+- OpenBMC exposes the host console on port 2200 through
+  `obmc-console-server` and dropbear. The first data after connect is the
+  host console stream. The console does not need a PTY. The collector
+  requests one so the BMC side does not line-buffer. Break is an RFC 4335
+  `break` request. Generic SSH devices (terminal servers, iDRAC
+  `console com2`, iLO `vsp`) get an optional `command:` and expect-style
+  login steps.
+- The collector sends `keepalive@openssh.com` every 30s and drops the
+  connection after 3 unanswered keepalives.
 - Errors: "unable to authenticate" is `ErrAuth`, a failed host key check is
   `ErrHostKey`, and a session channel refused for resource shortage or a
   connection closed during login is `ErrBusy`.
-- obmc-console doesn't replay output to new clients (true for SSH, the
-  websocket, and IPMI SOL alike). Output written while we're disconnected is
-  lost, which is why reconnects must be fast and why gaps are recorded as
-  disconnect/connect events.
+- obmc-console does not replay output to new clients. This applies to
+  SSH, the websocket and IPMI SOL. Output written while the collector is
+  disconnected is lost. For this reason reconnects must be fast, and
+  sinks record each gap as disconnect and connect events.
 
 ### IPMI SOL
 
-- `github.com/bougou/go-ipmi` v0.9.2. It is pure Go and does lanplus with
-  cipher suite selection. Supported suites: 0–3 and 15–17 (auth
-  None/SHA1/SHA256, integrity None/SHA1-96/SHA256-128, crypt None/AES-128).
-  Default is 17, with 3 as the fallback. `cipher_suite: auto` negotiates.
-- Use `ActivatePayload` + `SOLStream(ctx, in, out)`. Avoid `SOLActivate`,
-  which takes over the terminal and signals.
-- Busy handling: `steal: true|false` per node or group. When stealing, send
-  `DeactivatePayload` and retry once, matching FreeIPMI's default. Use
-  `steal: false` (ipmitool's behavior) where admins expect to grab the
-  console by hand.
-- Known per-client cost in go-ipmi: one UDP socket, one recv goroutine, and
-  one keepalive goroutine (10s). At 100k nodes that is about 200k goroutines
-  and 100k fds, which is acceptable. Overflow of the 256-deep SOL channel
-  drops data, so we count drops and expose them as a metric.
-- **No IPMI break yet**: go-ipmi's `SOLStream` has no way to set the SOL
-  break control bit, so `Break()` returns `ErrUnsupported`. Adding it means
-  an upstream change to go-ipmi (a break method on the stream).
+- `github.com/bougou/go-ipmi` v0.9.2, pure Go, lanplus with cipher suite
+  selection. Supported suites: 0–3 and 15–17 (auth None/SHA1/SHA256,
+  integrity None/SHA1-96/SHA256-128, crypt None/AES-128). The default is
+  17, with 3 as the fallback. `cipher_suite: auto` negotiates.
+- The collector uses `ActivatePayload` and `SOLStream(ctx, in, out)`. It
+  does not use `SOLActivate`, because `SOLActivate` takes over the
+  terminal and signals.
+- Busy handling: `steal: true|false` per node or group. With
+  `steal: true`, the collector sends `DeactivatePayload` and retries once.
+  This matches FreeIPMI's default. Use `steal: false` (ipmitool's
+  behavior) where admins take the console by hand.
+- Cost per client in go-ipmi: one UDP socket, one receive goroutine and
+  one keepalive goroutine (10s interval). At 100k nodes this is 200k
+  goroutines and 100k file descriptors. When the 256-entry SOL channel
+  overflows, go-ipmi drops data. The collector counts these drops for a
+  metric.
+- **No IPMI break**: go-ipmi's `SOLStream` cannot set the SOL break
+  control bit, so `Break()` returns `ErrUnsupported`. Break needs an
+  upstream go-ipmi change: a break method on the stream.
 - Errors: go-ipmi flattens per-suite connect errors with `%v`, so the
-  collector matches its error text. RAKP mismatch, unauthorized name, and
-  role errors are `ErrAuth`. "No resources to create session" and an
-  activation refused because the payload is already active or at its limit
-  are `ErrBusy`. Close deactivates the payload before closing the session.
-- **Fallback if go-ipmi becomes a bottleneck** (not v1): our own SOL-only
-  lanplus client that shares a small pool of UDP sockets and demuxes by
-  session ID, with one timer wheel for keepalives and retransmits. Only worth
-  doing if profiling at 25k+ per instance shows go-ipmi is the limit.
+  collector matches the error text. RAKP mismatch, unauthorized name and
+  role errors are `ErrAuth`. These are `ErrBusy`: "No resources to create
+  session", and an activation refused because the payload is already
+  active or at its limit. Close deactivates the payload, then closes the
+  session.
+- **Fallback if go-ipmi limits scale** (not v1): a SOL-only lanplus client
+  that shares a small pool of UDP sockets, demultiplexes by session ID,
+  and uses one timer wheel for keepalives and retransmits. Build it only
+  if profiling at 25k+ consoles per instance shows go-ipmi is the limit.
 
 ### OpenBMC websocket
 
@@ -174,59 +187,62 @@ The backoff resets once a session has stayed up for 30s.
     on at runtime (`AccountService` → `MultiFactorAuth.ClientCertificate.Enabled`).
     The username comes from the cert according to
     `CertificateMappingAttribute` (`CommonName`, `UserPrincipalName`, or
-    `Whole`), and that user needs the `OpenBMCHostConsole` privilege. With
+    `Whole`). That user needs the `OpenBMCHostConsole` privilege. With
     `RespondToUnauthenticatedClients: false`, bmcweb rejects any connection
-    that doesn't present a cert. mTLS is checked during the TLS handshake,
-    before the websocket upgrade, so it covers `/console0` the same way it
-    covers Redfish. Not yet verified on hardware.
+    without a cert. bmcweb checks mTLS during the TLS handshake, before the
+    websocket upgrade, so mTLS protects `/console0` and Redfish the same
+    way. Not verified on hardware.
   - **Basic auth** (verified). bmcweb's `basic-auth` feature is on by
     default.
   - `X-Auth-Token` from `POST /redfish/v1/SessionService/Sessions` is not
-    planned. It adds a login round trip and session cleanup for no gain over
-    Basic auth. Cookie auth is excluded because it requires the CSRF token
-    in `Sec-WebSocket-Protocol`.
-- The server cert is checked against a configured CA bundle.
+    planned. It adds a login round trip and session cleanup, and gives
+    nothing over Basic auth. Cookie auth is excluded, because it requires
+    the CSRF token in `Sec-WebSocket-Protocol`.
+- The collector checks the server cert against a configured CA bundle.
   `tls.insecure_skip_verify` is allowed per group, because BMCs often ship
-  self-signed certs, and it is logged at startup. Pinning by SPKI hash
-  (`tls.pin_sha256`) is the middle ground for self-signed fleets.
-- Output arrives as binary frames, and input is sent as binary. bmcweb
-  pings, and we ping every 30s and drop the connection after 3 misses.
-- bmcweb accepts the upgrade and then closes with "Max sessions are already
-  connected" when full. `Dial` waits 250ms (`Settle`) after the upgrade so
-  that case returns `ErrBusy` from `Dial`, not as a session that drops
-  immediately. A 401/403 is `ErrAuth`. A failed chain, name, or pin check
-  is `ErrHostKey`. Pings every 30s; an unanswered ping drops the session.
+  self-signed certs. The daemon logs each use at startup. For self-signed
+  fleets, pin by SPKI hash (`tls.pin_sha256`) instead.
+- Output arrives as binary frames. The collector sends input as binary.
+  bmcweb sends pings. The collector also pings every 30s and drops the
+  connection when a ping is not answered within that interval.
+- When bmcweb is full, it accepts the upgrade and then closes with "Max
+  sessions are already connected". `Dial` waits 250ms (`Settle`) after the
+  upgrade, so this case returns `ErrBusy` from `Dial`, not a session that
+  drops immediately. A 401/403 is `ErrAuth`. A failed chain, name or pin
+  check is `ErrHostKey`.
 - No break: the bmcweb websocket has no break signal. `Break()` returns
-  `ErrUnsupported` for this protocol. Groups that need break can use SSH.
+  `ErrUnsupported`. Groups that need break must use SSH.
 - Limit: bmcweb allows 32 websocket console sessions per BMC, across all
-  consoles. Interactive users attach through conforward, so we hold only
-  one.
-- Expected cost: lower than SSH on both ends. On the BMC, bmcweb is already
-  running, while dropbear forks a process per SSH connection. On the
-  collector, an idle connection is one TLS conn and one reader goroutine,
-  with no SSH channel windows. To be confirmed by benchmark: TLS 1.3 with
-  session resumption, compared with SSH handshakes for reconnect storms.
+  consoles. Interactive users attach through conforward, so conforward
+  holds one session per console.
+- Cost, not yet benchmarked: lower than SSH on both ends. On the BMC,
+  bmcweb already runs, and dropbear forks a process per SSH connection. On
+  the collector, an idle connection is one TLS connection and one reader
+  goroutine, with no SSH channel windows. The benchmark must compare TLS
+  1.3 with session resumption against SSH handshakes in reconnect
+  storms.
 
 ### Bridged IPMI SOL (deferred)
 
-Some multi-node chassis expose every node's console through one BMC address,
-selected with IPMB bridging (`ipmitool -t <addr> [-b <chan>] [-T <addr> -B
-<chan>] sol activate`). Example: HPE Apollo 80 (A64FX). HPE Moonshot uses
-the double-bridged form.
+Some multi-node chassis expose the console of every node through one BMC
+address. IPMB bridging selects the node (`ipmitool -t <addr> [-b <chan>]
+[-T <addr> -B <chan>] sol activate`). Example: HPE Apollo 80 (A64FX). HPE
+Moonshot uses the double-bridged form.
 
-- Only the setup commands are bridged. `Activate Payload` and SOL config
-  reads are wrapped in Send Message (single or double), with a two-part
-  reply. SOL data packets then flow on the ordinary RMCP+ session.
+- Only the setup commands are bridged. Send Message (single or double)
+  wraps `Activate Payload` and SOL config reads, and the reply has two
+  parts. SOL data packets then use the ordinary RMCP+ session.
 - One RMCP+ session carries one active SOL payload, so N nodes means N
   sessions to the same BMC address, each with its own target.
-- Gaps: the go-ipmi client doesn't wrap requests in Send Message or match the
-  embedded reply (`WithResponderAddr` only changes rsAddr), and its
-  reference BMC rejects Send Message and allows a single SOL instance. Fix:
-  upstream bridging to go-ipmi (about 150–250 lines), with a local wrapper
-  as a stopgap. The mock gains a "chassis" mode: one address, consoles keyed
-  by target address, a per-BMC session limit, and verified with
-  `ipmitool -t/-b`. FreeIPMI cannot bridge.
-- Not in v1. The v1 design keeps it cheap to add later:
+- Gaps: the go-ipmi client does not wrap requests in Send Message and
+  does not match the embedded reply. `WithResponderAddr` changes only
+  rsAddr. The go-ipmi reference BMC rejects Send Message and allows one SOL
+  instance. Fix: add bridging to go-ipmi upstream (estimate 150–250
+  lines), with a local wrapper until then. The mock gets a "chassis" mode:
+  one address, consoles keyed by target address, a per-BMC session limit,
+  verified with `ipmitool -t/-b`. FreeIPMI cannot bridge.
+- Not in v1. The v1 design keeps these properties so bridging needs no
+  redesign:
   - Console endpoints are `{bmc, port, target?}`, where `target` is a
     reserved config key (`addr`, `channel`, `transit_addr`,
     `transit_channel`).
@@ -243,50 +259,52 @@ the double-bridged form.
 | Protocol | Notes | Recommendation |
 |----------|-------|----------------|
 | DMTF Redfish `SerialConsole` (non-OpenBMC) | Vendor websocket consoles (iLO, iDRAC, XCC) differ in URL and auth | Add per vendor on top of the websocket collector when needed. |
-| Raw TCP / telnet | Terminal servers (Opengear, Lantronix, Avocent), ser2net | **Yes, next.** Simple. Telnet needs minimal option negotiation (own ~200 lines; no good maintained Go lib). |
+| Raw TCP / telnet | Terminal servers (Opengear, Lantronix, Avocent), ser2net | **Next.** Telnet needs only basic option negotiation. No maintained Go library exists, so conforward implements it (estimate 200 lines). |
 | RFC 2217 | Telnet COM port control | Only if needed for baud/break control. |
 | Local serial (`/dev/ttyS*`, USB) | `go.bug.st/serial` (pure Go on Linux) | Optional, for lab and edge use. |
 | IPMI v1.5 `lan` SOL | Not standardized (vendor-specific) | **No.** |
 | HPE iLO VSP / Dell iDRAC `console com2` | Over SSH with a command | Covered by the SSH collector's `command:`. |
-| conserver / conman upstream | Read from an existing aggregator | Possible migration aid, low priority. |
+| conserver / conman upstream | Read from an existing aggregator | Migration aid. Low priority. |
 
 ## Data path and per-instance performance
 
-- **Goroutine per console** (two with input). Go's netpoller makes this the
-  simplest design that scales. An event loop would save memory but costs a
-  lot of complexity, so stay with goroutines unless profiling shows memory is
-  the limit.
-- **Measured** (mock fleet, single process with both the mock servers and
-  x/crypto/ssh clients): 20,000 SSH sessions attached in 2.3s, using 380k
-  goroutines and a 1.9 GiB heap, or about 96 KiB per server+client pair. A
-  client-only daemon should be roughly half that, so 100k consoles is about
-  5 GiB. It fits on one host, but we will shard (see below) for blast radius
-  and CPU headroom.
-- **Ring buffer per console** (`pkg/ring`, sized by `console.scrollback`,
-  default 64 KiB). The collector writes output and events into the ring.
-  Sinks and live viewers each hold a cursor and read at their own pace by
-  absolute byte offset. A cursor that falls behind skips to the oldest
-  retained byte and is told how many bytes it lost. The writer never
-  blocks. A new viewer's cursor can start N bytes back for scrollback.
-- **Entries**: the ring keeps `{offset, time, length}` entries alongside
-  the bytes. Writes less than 1ms apart merge into one entry, so the
-  timestamp is the arrival time of the first byte. Events (connect,
-  disconnect) are entries with no bytes, ordered with the data. Entries are
-  capped at scrollback/16 (at least 64), and the oldest output is dropped
-  early if a console writes many tiny chunks. Line splitting for file
-  timestamps and batching for Kafka are done by the sinks, not the ring.
-- **Memory**: the buffer is allocated on first output at 4 KiB and doubles
-  up to the scrollback size. Measured: an idle ring with one cursor is
-  about 225 B, and one that has seen a line of output is about 4.4 KiB. The
-  worst case at 100k consoles, all with a full 64 KiB, is about 6.4 GiB.
-  Shrinking idle rings is not implemented; add it if profiling shows the
-  need.
-- **Speed** (measured): a write is about 23 ns with no allocations at 16 B
-  to 256 B, and write plus read is about 52 ns. One writer with 8 blocking
-  readers sustains about 2.4 GB/s. Reads copy into a buffer owned by the
-  cursor, so steady-state reads don't allocate either.
-- Idle consoles (most of them) cost only a blocked read goroutine and a
-  small ring.
+- **One goroutine per console**, two with input. With Go's netpoller this
+  is the simplest design that scales. An event loop uses less memory but
+  adds complexity. Keep goroutines unless profiling shows memory is the
+  limit.
+- **Measured** (mock fleet, one process with the mock servers and the
+  x/crypto/ssh clients): 20,000 SSH sessions attached in 2.3s, with 380k
+  goroutines and a 1.9 GiB heap. That is 96 KiB per server and client
+  pair. Estimate for a client-only daemon: half of that, so 100k consoles
+  need 5 GiB. This fits on one host. conforward shards anyway (see
+  Scale-out), to limit the effect of one failure and to keep CPU
+  headroom.
+- **One ring buffer per console** (`pkg/ring`, sized by
+  `console.scrollback`, default 64 KiB). The collector writes output and
+  events into the ring. Each sink and live viewer holds a cursor and reads
+  at its own pace by absolute byte offset. A cursor that falls behind skips
+  to the oldest retained byte, and the ring reports how many bytes it
+  lost. The writer never blocks. A new viewer's cursor can start N bytes
+  back for scrollback.
+- **Entries**: the ring keeps `{offset, time, length}` entries next to the
+  bytes. Writes less than 1ms apart merge into one entry, so the timestamp
+  is the arrival time of the first byte. Events (connect, disconnect) are
+  entries with no bytes, in order with the data. The entry count is
+  capped at scrollback/16, minimum 64. If a console writes many small
+  chunks, the ring drops the oldest output before the byte buffer is full.
+  The sinks split lines for file timestamps and batch records for Kafka.
+  The ring does neither.
+- **Memory**: the ring allocates its buffer at 4 KiB on first output and
+  doubles it up to the scrollback size. Measured: an idle ring with one
+  cursor uses 225 B. A ring that has seen one line of output uses 4.4 KiB.
+  Worst case at 100k consoles, all with a full 64 KiB: 6.4 GiB. Idle rings
+  do not shrink. Add shrinking if profiling shows the need.
+- **Speed** (measured, 16 B to 256 B writes): a write takes 23 ns with no
+  allocations. A write plus a read takes 52 ns. One writer with 8 blocking
+  readers sustains 2.4 GB/s. Reads copy into a buffer that the cursor
+  owns, so steady-state reads do not allocate.
+- Most consoles are idle. An idle console costs one blocked read goroutine
+  and a small ring.
 
 ## Scale-out
 
@@ -299,37 +317,41 @@ backoff.
 - Adding, removing, or reweighting a member moves only nodes to or from that
   member. Member order doesn't matter. A failed member's nodes spread evenly
   over the rest.
-- `weight` (default 1) sets a member's share; lowering it in steps drains a
-  member gradually, and 0 drains it fully.
-- `nodes` limits a member to a nodeset, e.g. the rows whose management
-  network it can reach. Each node goes to the best-scoring member allowed
-  to collect it, so moves stay minimal.
-- The hash is fixed and pinned by golden tests: FNV-1a 64 of the key and of
-  each member name, each finished with splitmix64, scored as
+- `weight` (default 1) sets a member's share. Lower it in steps to drain
+  a member gradually. 0 drains it fully.
+- `nodes` limits a member to a nodeset, for example the rows whose
+  management network it can reach. Each node goes to the best-scoring
+  member that may collect it, so moves stay minimal.
+- The hash is fixed. Golden tests pin it. The key and each member name are
+  hashed with FNV-1a 64, then finished with splitmix64. The score is
   `mix(key ^ member)`. With equal weights, scores compare as integers, so
-  every architecture agrees exactly; otherwise the score is
+  all architectures agree exactly. Otherwise the score is
   `-ln(u) / weight` with `u` in (0, 1).
-- The layout fingerprint (a hash of members, weights, and nodes) appears in
-  logs, metrics, and Kafka connect events, so instances with different
-  layouts are easy to spot.
-- Cost: about 33ns per lookup with 10 equal members (95ns weighted), with
-  no allocations. Each instance resolves only the nodes it owns: loading
-  114k nodes as 1 of 10 members takes 0.11s and keeps 27 MB, against 0.14s
-  and 46 MB unsharded.
+- The layout fingerprint is a hash of members, weights and nodes. It
+  appears in logs, metrics and Kafka connect events, so instances with
+  different layouts are visible.
+- Cost: 33 ns per lookup with 10 equal members, 95 ns weighted, no
+  allocations. Each instance resolves only the nodes it owns. Loading 114k
+  nodes as 1 of 10 members takes 0.11s and keeps 27 MB. Unsharded, it
+  takes 0.14s and keeps 46 MB.
 
-v1 is static: every instance gets the same `shard` section, and changing it
-needs a restart. Dynamic membership later feeds the same function a live
-member list (heartbeats on a compacted Kafka topic, as Tinybird does with
-Redis), so a static change and a live failure behave the same. Membership
-is then only eventually consistent, so two instances can briefly both claim
-a node: handover needs a grace period plus "busy → don't steal", and
-`steal: true` must not be the default there. The ranked score list gives
-each node a defined next owner, for failover or a later warm standby.
+v1 is static. Every instance gets the same `shard` section, and a change
+needs a restart. Dynamic membership (v2) feeds the same function a live
+member list, from heartbeats on a compacted Kafka topic. Tinybird uses
+the same method with Redis. A static change and a live failure then
+behave the same. Live membership is eventually consistent, so two
+instances can claim a node for a short time. Handover therefore needs a
+grace period and "busy → do not steal", and `steal: true` must not be the
+default in that mode. The ranked score list gives each node a defined
+next owner, for failover or a warm standby.
 
-Considered and rejected: `hash % count` (a count change moves nearly every
-node), jump hash (removing a middle member moves ~60%), hash rings (need
-~1000 points per member to balance), Maglev (moves some unrelated nodes),
-and CARP weights (reweighting moves unrelated nodes).
+Rejected alternatives:
+
+- `hash % count`: a count change moves nearly every node.
+- Jump hash: removing a middle member moves 60% of nodes.
+- Hash rings: need 1000 points per member to balance.
+- Maglev: moves some unrelated nodes.
+- CARP weights: reweighting moves unrelated nodes.
 
 Frontend routing (v1): redirect, no proxying. Every instance has the same
 shard map in config (`shard.members`), so any instance can tell a client
@@ -337,10 +359,11 @@ which instance owns a node. Instances never authenticate to each other.
 
 - Plain `ssh`: the session prints `node01 is served by cf2.example:2222` on
   stderr and exits with status 3.
-- Library: the channel open is rejected with a structured reason
+- Library: the server rejects the channel open with a structured reason
   (`redirect {"node":"node01","owner":"cf2.example:2222"}`). `pkg/client`
-  dials the owner with the same credentials and retries once, so the user
-  needs access to every instance (same SSH CA or keys, same policy).
+  dials the owner with the same credentials and retries once. The user
+  therefore needs access to every instance: the same SSH CA or keys, and
+  the same policy.
 - Multi-node `tail` and `nodes`/`status` fan out from the client to each
   owning instance, and the results are merged client-side.
 
@@ -356,9 +379,9 @@ shard:
 Without `self`, the host name must match exactly one member, either fully
 or by its first label when the host name has no domain.
 
-Proxying (one hop through the instance the user connected to) is possible
-later, but it needs instance-to-instance auth (a service SSH key or cert,
-with the user identity forwarded and trusted). Not in v1.
+Proxying (one hop through the instance the user connected to) is not in
+v1. It needs authentication between instances: a service SSH key or
+cert, with the user identity forwarded and trusted.
 
 ## Sinks
 
@@ -385,12 +408,12 @@ sinks:
 
 - **Path**: a Jinja template rendered with the node's inventory values
   and date fields `year`, `month`, `day`, `hour`, `date` (YYYY-MM-DD). The
-  compression extension (`.zst`, `.gz`) is appended. The default puts each
-  host in its own directory and the host name in the file name, so a
-  copied file keeps its context. For large fleets, split the top level
-  with `{{ name[:7] }}/{{ name }}/...` (slicing is safe on shorter names).
-  The sink itself takes a per-console path function and doesn't depend on
-  the inventory.
+  sink appends the compression extension (`.zst`, `.gz`). The default
+  puts each host in its own directory and the host name in the file name,
+  so a copied file keeps its context. For large fleets, split the top
+  level with `{{ name[:7] }}/{{ name }}/...`. Slicing does not fail on
+  shorter names. The sink takes a per-console path function and does not
+  depend on the inventory.
 - **Timestamps**: with `rfc3339`, each line starts with the time its first
   byte arrived, e.g. `2026-12-10T12:00:00.123Z `. A line that spans several
   reads is prefixed once. `none` writes the console bytes unchanged.
@@ -398,18 +421,18 @@ sinks:
   line, after a newline if the console was mid-line:
   `2026-12-10T12:00:00.123Z [conforward disconnected: EOF]`, or with
   `timestamps: none`, `[conforward 2026-12-10T12:00:00.123Z disconnected: EOF]`.
-- **Write path**: no goroutine or buffer per console; the ring is the
-  buffer. Every second a worker pool drains each console that is due,
-  formats the output, and appends it as one compressed frame (zstd or gzip
-  members). With compression, a console is due once it has 4 KiB pending
-  or its oldest pending byte is `flush_max_delay` old, so quiet consoles
-  write fuller frames. Busy consoles still write every second. Live
-  viewers and Kafka read the ring and are not delayed; a crash can lose up
-  to `flush_max_delay` of a quiet console's file output. Shutdown writes
-  everything. A file is a series of frames that `zstdcat`,
-  `zstdless`, and `zcat` read as one stream. A crash loses at most the
-  unflushed output and never corrupts earlier frames. An LRU of open files
-  (`open_files`, default 4096) bounds file descriptors.
+- **Write path**: the sink has no goroutine or buffer per console. The
+  ring is the buffer. Every second a worker pool drains each console that
+  is due, formats the output, and appends it as one compressed frame (a
+  zstd frame or gzip member). With compression, a console is due when it
+  has 4 KiB pending or its oldest pending byte is `flush_max_delay` old.
+  Quiet consoles therefore write fuller frames. Busy consoles write every
+  second. Live viewers and Kafka read the ring and see no delay.
+- **Failure modes**: a crash loses up to `flush_max_delay` of a quiet
+  console's file output. It never corrupts earlier frames. Shutdown writes
+  all pending output. A file is a series of frames that `zstdcat`,
+  `zstdless` and `zcat` read as one stream. An LRU of open files
+  (`open_files`, default 4096) limits file descriptors.
 - **Rotation**: a new file starts when the rendered path changes (a date
   field rolled over), at clock-aligned `interval` boundaries in
   `timestamp_tz`, or when the file passes `max_size` (checked after each
@@ -417,23 +440,23 @@ sinks:
   `node01-2026-12-11.1.log.zst`. On startup the sink appends to the newest
   existing file for the current period, so no state is kept outside the
   log directory.
-- **Retention**: per console, over the files under its host directory (the
-  part of the path above the first date field). It runs after each
-  rotation and daily, in two background workers, newest kept first, and
-  removes empty directories. The active file is never deleted. A path with
-  no per-host directory (e.g. `{{ name }}.log`) skips retention with a
-  warning, since listing one directory of 100k hosts per rotation is too
-  costly.
-- **Write errors** are counted, logged once per failing streak, and the
-  output for that flush is dropped; writing resumes on the next success.
-- **Measured** (10k consoles, one 56-byte line each per flush): about
-  2.1 µs per line with zstd, or 21 ms per flush for 10k consoles.
-  Compression ratio depends on lines per frame: 1 line is 0.87 (worse than
-  raw, from frame overhead), 10 lines 5.3, 60 lines 17.6, 1000 lines 24.
-  For 1k consoles writing a line a second, `flush_max_delay: 30s` raises
-  the ratio from 0.86 to 11.8 and cuts flush CPU by about 60%.
-- Rotation and retention are our own small code, not lumberjack.
-  lumberjack doesn't do templated directories or zstd, and it assumes one
+- **Retention**: per console, over the files under its host directory.
+  The host directory is the part of the path above the first date field.
+  Two background workers run retention after each rotation and once a
+  day. They keep the newest files first and remove empty directories. The
+  active file is never deleted. A path with no per-host directory (for
+  example `{{ name }}.log`) skips retention and logs a warning, because
+  listing one directory of 100k hosts per rotation costs too much.
+- **Write errors**: the sink counts them, logs once per failing streak and
+  drops the output of that flush. Writing resumes on the next success.
+- **Measured** (10k consoles, one 56-byte line each per flush): 2.1 µs per
+  line with zstd, so 21 ms per flush. The compression ratio depends on
+  lines per frame: 1 line gives 0.87 (worse than raw, from frame
+  overhead), 10 lines 5.3, 60 lines 17.6, 1000 lines 24. For 1k consoles
+  that write one line a second, `flush_max_delay: 30s` raises the ratio
+  from 0.86 to 11.8 and cuts flush CPU by 60%.
+- Rotation and retention are conforward code, not lumberjack. lumberjack
+  supports neither templated directories nor zstd, and it assumes one
   logger per file.
 - zstd: `github.com/klauspost/compress/zstd` (pure Go).
 
@@ -441,26 +464,26 @@ sinks:
 
 - `github.com/twmb/franz-go` (pure Go). Supports SASL PLAIN, SCRAM-256/512,
   OAUTHBEARER, and GSSAPI (via `jcmturner/gokrb5`), plus TLS and mTLS.
-- One topic (default `conforward.console`). Record key = hostname, so a host
-  stays on one partition in order. Value = the console bytes exactly as
-  received, with nothing added (no timestamps or markers in the value).
-  Headers: `ts`, `offset`, `instance`, `proto`. Connect/disconnect events
-  are separate records with an empty value and an `event` header (plus
-  `reason`), so consumers can ignore or use them.
-- Retention and compaction are topic config, left to operators.
-- Batching: every `linger` (50ms) the sink reads each console's ring cursor
-  and produces one record per ring entry, with `zstd` compression and the
-  idempotent producer. The ring is the buffer: while `max_buffered_bytes`
-  are awaiting acknowledgement (a Kafka outage, say), the sink stops reading
-  cursors, the rings drop their oldest output, and once the sink catches up
-  it produces a `lost` event with the byte count. A Kafka outage never
-  stalls collection or the file sink.
-- `ts` is RFC 3339 with nanoseconds, UTC; the record timestamp is the same
-  time, which Kafka truncates to milliseconds. `offset` is the ring offset
-  of the first byte, so consumers can detect gaps.
-- Measured: a collection pass costs about 0.64µs per record (10k consoles
-  with one line each, discarding broker), so one core keeps up with 100k
-  consoles at about 15 records/s each.
+- One topic, default `conforward.console`. The record key is the host
+  name, so each host stays on one partition, in order. The value is the
+  console bytes as received. The sink adds no timestamps or markers to the
+  value. Headers: `ts`, `offset`, `instance`, `proto`. Connect and
+  disconnect events are separate records with an empty value, an `event`
+  header and a `reason` header. Consumers can use or ignore them.
+- Retention and compaction are topic settings. Operators set them.
+- Batching: every `linger` (50ms) the sink reads each console's ring
+  cursor and produces one record per ring entry, with `zstd` compression
+  and the idempotent producer. The ring is the buffer. When
+  `max_buffered_bytes` are waiting for acknowledgement, for example during
+  a Kafka outage, the sink stops reading cursors and the rings drop their
+  oldest output. When the sink catches up, it produces a `lost` event with
+  the byte count. A Kafka outage never stalls collection or the file sink.
+- `ts` is RFC 3339 with nanoseconds, in UTC. The record timestamp is the
+  same time, which Kafka truncates to milliseconds. `offset` is the ring
+  offset of the first byte, so consumers can detect gaps.
+- Measured (10k consoles with one line each, discarding broker): a
+  collection pass costs 0.64 µs per record. One core keeps up with 100k
+  consoles at 15 records/s each.
 
 ```yaml
 sinks:
@@ -492,9 +515,9 @@ cross-check what the sink wrote.
 
 Per-node BMC settings live in a shared, phoenix-compatible inventory read
 through `github.com/bensallen/node_inventory` (see its DESIGN.md).
-`conforward.yaml` keeps the service settings: listeners, shard, sinks,
-Kafka, policy, admin, `defaults`, and `bmc_limits`. A minimal `nodes.yaml`
-is required; there is no stand-alone mode.
+`conforward.yaml` holds the service settings: listeners, shard, sinks,
+Kafka, policy, admin, `defaults` and `bmc_limits`. A minimal `nodes.yaml`
+is required. There is no stand-alone mode.
 
 ```yaml
 # conforward.yaml
@@ -516,12 +539,13 @@ bmc_limits:
 conforward reads two parts of each collected node, both strictly:
 
 - The shared BMC keys `bmc`, `bmctype`, `bmcuser`, `bmcpassword`.
-  `bmcpassword` may be a plain string (still readable by phoenix; needs
-  `allow_plaintext_secrets: true`) or a secret ref.
+  `bmcpassword` is a secret ref, or a plain string with
+  `allow_plaintext_secrets: true`. phoenix can read a plain string.
 - Its own `conforward:` section: `enabled`, `protocol`, `reconnect`,
-  `ssh`, `ipmi`, `websocket`. Protocol `user`/`password` default to
-  `bmcuser`/`bmcpassword`. (phoenix already uses top-level `console:` for
-  the kernel console string, so that name is taken.)
+  `ssh`, `ipmi`, `websocket`. Protocol `user` and `password` default to
+  `bmcuser` and `bmcpassword`. The section is not named `console:`,
+  because phoenix uses top-level `console:` for the kernel console
+  string.
 
 ### Node to BMC mapping
 
@@ -535,15 +559,15 @@ node's values, including `name`, `nodeindex`, and `nodenums`.
 | Different domain (`node01` → `node01.mgmt.example`) | `bmc: '{{ name }}.mgmt.example'` |
 | Fixed address | `node0042: { bmc: 10.1.2.42 }` |
 
-When several nodes map to one BMC (the trim case), the BMC endpoint is
-shared: `bmc_limits`, backoff, and sharding all group by it. Each node
+When several nodes map to one BMC (the trim case), they share the BMC
+endpoint. `bmc_limits`, backoff and sharding all group by it. Each node
 still needs its own console on that BMC, selected by SSH user, port,
-websocket path (`/console/<id>`), or IPMI target. The one known example
-selects by SSH user name (`ssh n0@x1000c0s0b0` for `x1000c0s0b0n0`, `n1@`
-for `n1`). Because the user differs per console, each console is its own
-SSH connection and login, as for single-console BMCs. This BMC has no
-websocket console, so it stays on SSH even if websocket becomes the
-OpenBMC default.
+websocket path (`/console/<id>`) or IPMI target. The one known example
+selects by SSH user name: `ssh n0@x1000c0s0b0` for `x1000c0s0b0n0`, `n1@`
+for `n1`. The user differs per console, so each console has its own SSH
+connection and login, as on single-console BMCs. This BMC has no
+websocket console. It stays on SSH if websocket becomes the OpenBMC
+default.
 
 ```yaml
 # nodes.yaml
@@ -586,52 +610,58 @@ login02:
   conforward: { enabled: false }
 ```
 
-The file sink `path` is Jinja too, rendered with the node's inventory
-values plus `year`, `month`, `day`, `hour`, `date`. The default is
-`{{ name }}/{{ year }}/{{ month }}/{{ name }}-{{ date }}.log`; use
+The file sink `path` is also a Jinja template, rendered with the node's
+inventory values and `year`, `month`, `day`, `hour`, `date`. The default
+is `{{ name }}/{{ year }}/{{ month }}/{{ name }}-{{ date }}.log`. Use
 `{{ name[:7] }}` for a prefix directory.
 
 ### Config rules (implemented in `pkg/config`)
 
 - Layers, lowest first: built-in defaults, `defaults` in
-  `conforward.yaml`, then the node's `conforward:` section (itself merged
-  by the inventory's layering). Fields merge one at a time. A secret
-  reference replaces the earlier one as a whole.
+  `conforward.yaml`, then the node's `conforward:` section. The inventory
+  layering has already merged that section. Fields merge one at a time. A
+  secret reference replaces the earlier one as a whole.
 - `collect`, `bmc_limits` keys, and console policy `nodes` are nodesets
   and may use inventory `@groups`. A collected node missing from the
   inventory is an error. `enabled: false` skips a node.
 - Built-in defaults: protocol `ssh`, reconnect 1s–5m, SSH port 2200, IPMI
   port 623 with cipher suite 17, websocket port 443 at `/console0`.
-- Required: `bmc`. Per protocol: SSH needs a user, one of
-  password/key_file/agent, and `known_hosts` (with `host_key_check:
-  strict`, the default) or `tofu_file` (with `tofu`). IPMI needs a
-  password. Websocket needs a cert and key or a user and password; Basic
-  auth falls back to `bmcuser`/`bmcpassword` only when no client cert is
-  set.
+- Required: `bmc`. Per protocol:
+  - SSH needs a user, one of password, key_file or agent, and
+    `known_hosts` (with `host_key_check: strict`, the default) or
+    `tofu_file` (with `tofu`).
+  - IPMI needs a password.
+  - Websocket needs a cert and key, or a user and password. Basic auth
+    falls back to `bmcuser` and `bmcpassword` only when no client cert is
+    set.
 - Inline secret strings are rejected unless `allow_plaintext_secrets: true`.
 - Unknown keys are errors, in `conforward.yaml` and under `conforward:`.
   Per-node errors are capped at 20 with a count of the rest.
 - `${HOSTNAME}` expands in `instance` and `sinks.kafka.client_id`.
-- Loading and resolving 114k nodes takes about 0.14s
-  (`BenchmarkParse100k`); nodes resolve in parallel.
+- Loading and resolving 114k nodes takes 0.14s (`BenchmarkParse100k`).
+  Nodes resolve in parallel.
 
 ### Reload
 
-`SIGHUP` (and `systemctl reload`) re-reads the config. The new config is
-fully validated first, and if it's invalid the old one stays in effect and
-the error is logged.
+`SIGHUP` and `systemctl reload` re-read the config. The daemon validates
+the new config fully first. If it is invalid, the old config stays in
+effect and the daemon logs the error.
 
 - Reload re-reads the inventory with `conforward.yaml`. Missing inventory
   files, template errors, or unknown keys fail the reload like any config
   error.
-- Applied live: nodes and groups (added consoles start, removed ones stop,
-  changed ones reconnect), BMC mapping, credentials (re-read on next
-  connect), `bmc_limits`, console policy and admin groups (existing
-  sessions are re-checked and dropped or downgraded to RO if they lost
-  access), and file sink paths and retention.
-- Needs a restart: listen addresses, host key, `shard`,
-  Kafka connection settings. A reload that changes these logs a warning and
-  ignores them.
+- Applied live:
+  - nodes and groups: added consoles start, removed consoles stop, changed
+    consoles reconnect;
+  - BMC mapping;
+  - credentials, re-read on the next connect;
+  - `bmc_limits`;
+  - console policy and admin groups: existing sessions are checked again,
+    and sessions that lost access are closed or demoted to RO;
+  - file sink paths and retention.
+- Needs a restart: listen addresses, host key, `shard`, Kafka connection
+  settings. A reload that changes these logs a warning and ignores
+  them.
 
 ## Interactive console and authorization
 
@@ -644,39 +674,42 @@ ssh -p 2222 conforward.example 'tail -n 200 node[01-04]'
 ssh -p 2222 conforward.example help            # all commands
 ```
 
-`tail -n N` prints the last N lines (default 10), and `-c N` the last N
-bytes, of the scrollback the ring retains; `-f` then follows. With several
-nodes each line is prefixed `node: `. Lines can come from a later
-Kafka-backed scrollback once that exists.
+`tail -n N` prints the last N lines (default 10) of the scrollback that
+the ring holds. `-c N` prints the last N bytes. `-f` then follows. With
+several nodes, each line has the prefix `node: `. A Kafka-backed
+scrollback is a possible later source.
 
-`conforward console node01` wraps this with escape handling (`~.` detach,
-`~B` break, `~?` help, `~w` who, `~F` takeover), a scrollback replay option,
-and nicer errors. As with ssh, escapes are only recognized right after a
-newline, and `-e CHAR` changes the escape character (`-e none` disables
-it). When `conforward console` runs inside an ssh session, `~~` passes a
-`~` through to the inner client, or use `-e &` (conman's character).
+`conforward console node01` adds escape handling (`~.` detach, `~B`
+break, `~?` help, `~w` who, `~F` takeover), a scrollback replay option and
+structured error messages. As in ssh, an escape is recognized only
+directly after a newline. `-e CHAR` changes the escape character, and
+`-e none` disables it. When `conforward console` runs inside an ssh
+session, `~~` passes a `~` to the inner client. Alternatively, use
+`-e &` (the conman character).
 
-- **Identity**: SSH public keys (an `authorized_keys`-style file per user,
-  or an `AuthorizedKeysCommand`-style hook such as `sss_ssh_authorizedkeys`),
-  or **SSH CA certificates** where principals = usernames. Certificates are
-  the recommended setup for sites with an SSH CA, because they need no
-  per-user key distribution. The keys file (`%u` = user) is re-read on
-  every login. A missing host key is generated (ed25519, 0600) on first
-  start.
-- **authorized_keys options**: a key is never accepted with fewer
-  restrictions than its line states. `from=` (addresses, wildcards, and
-  CIDR; no host names, since there are no DNS lookups), `expiry-time=`,
-  `no-pty`/`restrict`/`pty`, and `no-touch-required` are enforced.
-  Options for features conforward never offers (forwarding, X11, tunnels,
-  user rc, `environment=`) are accepted and have no effect. Any other
-  option (`command=`, `verify-required`, `cert-authority`, unknown) makes
-  the line unusable, with a warning. Certificates may carry the
-  `source-address` critical option; any other critical option, including
-  `force-command`, is refused.
-- **Groups**: the union of NSS groups (`os/user`; see Build and cgo) and,
-  for certificate logins, the `groups@conforward.github.io` cert extension
-  (comma-separated). Groups are looked up once per SSH connection and not
-  cached; NSS (e.g. sssd) does its own caching.
+- **Identity**: SSH public keys, from an `authorized_keys`-style file per
+  user or an `AuthorizedKeysCommand`-style hook such as
+  `sss_ssh_authorizedkeys`. Or **SSH CA certificates**, where principals
+  are user names. For sites with an SSH CA, use certificates: they need no
+  per-user key distribution. The daemon rereads the keys file (`%u` =
+  user) on every login. If the host key is missing at first start, the
+  daemon generates one (ed25519, mode 0600).
+- **authorized_keys options**: the daemon never accepts a key with fewer
+  restrictions than its line states. It enforces `from=`, `expiry-time=`,
+  `no-pty`/`restrict`/`pty` and `no-touch-required`. `from=` takes
+  addresses, wildcards and CIDR, but no host names, because the daemon
+  does no DNS lookups. Options for features that conforward does not
+  offer (forwarding, X11, tunnels, user rc, `environment=`) are accepted
+  and have no effect. Any other option (`command=`, `verify-required`,
+  `cert-authority`, unknown options) makes the line unusable and logs a
+  warning. Certificates may carry the `source-address` critical option.
+  The daemon refuses any other critical option, including
+  `force-command`.
+- **Groups**: the union of NSS groups (`os/user`, see Build and cgo) and,
+  for certificate logins, the comma-separated
+  `groups@conforward.github.io` cert extension. The daemon looks up groups
+  once per SSH connection and does not cache them. NSS (for example sssd)
+  does its own caching.
 - **Policy**:
 
 ```yaml
@@ -706,23 +739,25 @@ admin:
   users: []
 ```
 
-The most permissive matching rule wins, capped by `mode`. Rule nodesets
-(including inventory `@groups`) are expanded when the config loads or
-reloads; a check is a scan of the rules with a binary search per rule
-(about 0.8µs for 50 rules over 100k nodes, no allocations). Every attach,
-detach, RW keystroke session, and break is audit-logged (user, node, access,
-duration, bytes in), and an optional Kafka audit topic can receive it.
+The most permissive matching rule wins, capped by `mode`. The daemon
+expands rule nodesets, including inventory `@groups`, when the config
+loads or reloads. A check scans the rules with a binary search per rule:
+0.8 µs for 50 rules over 100k nodes, with no allocations. The audit log
+records every attach, detach, RW keystroke session and break, with user,
+node, access, duration and bytes in. An optional Kafka audit topic can
+receive the same records.
 
-Multiple users: all viewers read from the same ring, and RW writers'
-keystrokes go to the collector's input. By default several writers are
-allowed, like conman. `rw_exclusive` gives "first writer wins, others
-observe", and `~F` forces takeover if policy allows.
+Multiple users: all viewers read from the same ring. Keystrokes from RW
+writers go to the collector's input. By default several writers are
+allowed, as in conman. With `rw_exclusive`, the first writer wins and the
+others observe. `~F` forces a takeover if policy allows.
 
 ### Admin commands
 
-Users in `admin.groups` or `admin.users` can run these. They are control
-commands on the same SSH connection (exec for plain ssh, a channel per
-command for the library), take nodesets, and are audit-logged.
+Users in `admin.groups` or `admin.users` can run these commands. They are
+control commands on the same SSH connection: exec for plain ssh, one
+channel per command for the library. They take nodesets. The audit log
+records each one.
 
 | Command | Effect |
 |---------|--------|
@@ -731,15 +766,16 @@ command for the library), take nodesets, and are audit-logged.
 | `conforward kick NODESET [--user U]` | Detach users from the console |
 | `conforward rekey NODESET` | Forget learned (TOFU) host keys and reconnect, accepting the BMC's current key |
 
-Admin rights don't imply console RW. That still comes from `policy`.
+Admin rights do not give console access. Console access comes only from
+`policy`.
 
-There is no runtime state outside the config files: to stop collecting a
-node, remove it from the config (or set `enabled: false` on a group or
-override) and reload.
+There is no runtime state outside the config files. To stop collecting a
+node, remove it from the config, or set `enabled: false` on a group or
+override, and reload.
 
 ## Client library (`pkg/client`)
 
-The CLI uses it exclusively, which is how the project dog-foods it.
+The CLI uses only this library, so the project uses its own API.
 
 ```go
 c, err := client.Dial(ctx, "conforward.example:2222", client.WithSSHAgent(), client.WithKnownHosts(path))
@@ -759,8 +795,8 @@ for rec := range r.Tail(ctx, logs.Query{Nodes: "node[001-004]"}) { ... }
 ### SSH transport details
 
 - One SSH connection per `client.Dial`, and one channel per `Attach` or
-  `Tail`. A multi-node attach or tail authenticates once, and authz is
-  checked each time a channel opens.
+  `Tail`. A multi-node attach or tail authenticates once. The daemon
+  checks authz each time a channel opens.
 - Two channel types, served by the same handler:
   - `session` (stock OpenSSH): `exec`/`shell` with a command string
     (`node01`, `ro node01`, `tail ...`). Words split on spaces with no
@@ -769,39 +805,43 @@ for rec := range r.Tail(ctx, logs.Query{Nodes: "node[001-004]"}) { ... }
     `{node, mode, replay}`. It supports channel requests
     `mode@conforward.github.io` (`{"mode":"ro"|"rw"}`) and
     `takeover@conforward.github.io`.
-- RFC 4335 `break` is the serial break. OpenSSH's own `~B` sends it, so
-  plain `ssh` users get break for free.
-- Console bytes go on stdout, and service events (BMC lost, user joined,
-  mode changed, replay boundary) go on extended data (stderr): text lines
-  prefixed `[conforward]` for plain ssh, JSON lines for the library. That
-  keeps `ssh svc node01 > file` clean. `exit-status` reports why a session
-  ended: 0 ok, 1 error, 2 usage, 3 redirect, 4 denied, 5 kicked. EOF on
-  input doesn't detach, so `ssh svc ro node01 </dev/null` keeps streaming.
-- A policy reload closes sessions and `tail -f` that lost access (status
-  4) and demotes writers that lost rw. A kick or revoke reaches a client
-  that stopped reading by closing its channel after 5s.
-- Per-channel windows mean a stalled viewer only stalls its own channel. Its
-  ring cursor falls behind and drops old data, and the collector is never
-  blocked.
-- Limits: channels per connection and per user, so full windows (up to about
-  2 MiB each) can't blow up memory; unauthenticated handshakes (128, 30s
-  timeout), since they may run the keys command; 4 KiB exec commands and
-  open payloads; 10000 consoles per `tail -f`. Keepalives drop clients
-  that stop answering.
-- Control commands (`nodes`, `status`, `tail`, and the admin commands) are
-  one channel type each from the library (`nodes@conforward.github.io`,
-  ...) with a JSON open payload, and `exec` commands for plain ssh. Both
-  stream JSON lines, then `exit-status`. Global requests were rejected
-  because their replies are a single message, capped near 256 KiB. No
+- RFC 4335 `break` is the serial break. OpenSSH's `~B` sends it, so plain
+  `ssh` users have break with no extra tool.
+- Console bytes go on stdout. Service events (BMC lost, user joined, mode
+  changed, replay boundary) go on extended data (stderr): text lines with
+  the prefix `[conforward]` for plain ssh, JSON lines for the library.
+  This keeps `ssh svc node01 > file` clean. `exit-status` reports why a
+  session ended: 0 ok, 1 error, 2 usage, 3 redirect, 4 denied, 5 kicked.
+  EOF on input does not detach, so `ssh svc ro node01 </dev/null` keeps
+  streaming.
+- A policy reload closes sessions and `tail -f` streams that lost access
+  (status 4), and demotes writers that lost RW. If a client stops reading,
+  a kick or revoke closes its channel after 5s.
+- Each channel has its own window, so a stalled viewer stalls only its own
+  channel. Its ring cursor falls behind and drops old data. The collector
+  never blocks.
+- Limits:
+  - channels per connection and per user, so full windows (up to 2 MiB
+    each) cannot exhaust memory;
+  - 128 unauthenticated handshakes, with a 30s timeout, because a
+    handshake can run the keys command;
+  - 4 KiB for exec commands and open payloads;
+  - 10000 consoles per `tail -f`.
+  Keepalives drop clients that stop answering.
+- Control commands (`nodes`, `status`, `tail` and the admin commands) each
+  have one channel type for the library (`nodes@conforward.github.io`,
+  ...) with a JSON open payload, and an `exec` command for plain ssh. Both
+  stream JSON lines, then `exit-status`. Global requests are not used,
+  because a reply is a single message, capped near 256 KiB. There is no
   gRPC dependency.
 - Nodes owned by another instance get a redirect (see Scale-out). There is
-  no instance-to-instance proxying in v1.
+  no proxying between instances in v1.
 - The session core (ring cursor, input, break, mode, events) sits behind a
-  transport-neutral interface, so a websocket frontend can be added later
-  without touching it (see Client transport: SSH vs websocket).
+  transport-neutral interface. A websocket frontend can be added without
+  changes to it (see Client transport: SSH vs websocket).
 - Collectors use one SSH connection per BMC console. The known
-  multi-console BMC selects the console by SSH user, so connections can't
-  be shared there anyway.
+  multi-console BMC selects the console by SSH user, so connections
+  cannot be shared there.
 
 ### Client transport: SSH vs websocket
 
@@ -811,18 +851,19 @@ Websocket would help with:
 - **HTTP infrastructure**: reverse proxies, ingress, and HTTP-only
   firewalls.
 
-SSH is better for v1:
-- **No install needed**: `ssh -p 2222 svc node01` works anywhere, and
-  `~B` break and `~.` already exist.
-- **Existing identity**: HPC sites already have SSH keys, SSH CAs, and
-  `sss_ssh_authorizedkeys`. A websocket frontend would need its own auth
-  (TLS client certs or tokens).
-- **Protocol features for free**: multiplexed channels with per-channel
-  flow control, stderr for events, exit status, break, and pty and window
-  size. Over websocket we'd define our own framing for all of that, or
-  open one connection per console.
-- **Performance doesn't decide it**: there are dozens of users, not 100k,
-  and the cost difference that matters on the BMC side doesn't apply here.
+SSH is the v1 choice:
+- **No install**: `ssh -p 2222 svc node01` works on any host. `~B` break
+  and `~.` already exist.
+- **Existing identity**: HPC sites already have SSH keys, SSH CAs and
+  `sss_ssh_authorizedkeys`. A websocket frontend needs its own
+  authentication (TLS client certs or tokens).
+- **Protocol features**: SSH has multiplexed channels with per-channel
+  flow control, stderr for events, exit status, break, PTY and window
+  size. Over websocket, conforward must define its own framing for all of
+  these, or open one connection per console.
+- **Performance is not a factor**: there are dozens of users, not 100k.
+  The cost difference that matters on the BMC side does not apply
+  here.
 
 Decision: SSH only in v1. Keep the session core transport-neutral so a
 websocket frontend can be added with the web UI.
@@ -835,49 +876,49 @@ websocket frontend can be added with the web UI.
 - `conforward nodes NODESET` / `conforward status`
 - Admin: `conforward reconnect|kick NODESET`, `conforward who`
 - `conforwardd --config /etc/conforward/conforward.yaml`
-- `mockbmc` (done)
+- `mockbmc`
 
-Kafka search: hash nodes to partitions (same murmur2 partitioner as the
-producer), use `OffsetsForTimes` for `--since`, and read only those
-partitions, filtering by key. That is cheap even for large topics as long
-as the partition count is reasonable (e.g. 64–256). Output is prefixed with
-the host for multi-node queries (`node01: ...`), and `--raw` is available
-for one node.
+Kafka search hashes nodes to partitions with the producer's murmur2
+partitioner. It uses `OffsetsForTimes` for `--since`, reads only those
+partitions and filters by key. The cost scales with the data for the
+requested nodes and time range, not with topic size, if the partition
+count is 64–256. For multi-node queries, each output line has the host as
+a prefix (`node01: ...`). `--raw` is available for one node.
 
 ## Credentials
 
-Config values for secrets accept indirection. Plain strings are rejected
-unless `allow_plaintext_secrets: true`.
+A secret value in config is a reference to where the secret lives. The
+daemon rejects plain strings unless `allow_plaintext_secrets: true`.
 
 ```yaml
 password: { file: /etc/conforward/creds/ipmi }   # must be 0600/0400, owned by service user
 password: { credential: ipmi }                    # systemd $CREDENTIALS_DIRECTORY/ipmi
 password: { env: IPMI_PASSWORD }
-password: { vault: { path: secret/data/bmc/ipmi, key: password } }   # later
+password: { vault: { path: secret/data/bmc/ipmi, key: password } }   # v2
 ```
 
 Options, recommended first:
 
 1. **systemd credentials** (`LoadCredentialEncrypted=`, created with
-   `systemd-creds encrypt`, sealed to the host key and/or TPM2). Decrypted
-   only into the service's private tmpfs. Available on SLES 15 SP7 (systemd
-   254), openSUSE 16, and RHEL 10. No extra infrastructure. **Default
-   recommendation.**
-2. **Files with strict permissions**, checked at load (refuse group/world
-   readable). Simple, and works with config management (Ansible Vault,
-   SOPS) that drops files in place.
-3. **HashiCorp Vault / OpenBao**: short-lived tokens via AppRole or cert
-   auth, and fits sites with per-BMC unique passwords. Adds a dependency, so
-   v2.
-4. **SOPS/age-encrypted YAML fragments**: decryption key delivered via (1).
-   Useful for keeping secrets in git.
-5. **Per-BMC passwords** derived or looked up from a CSV/YAML map file
-   (common for factory-unique BMC passwords), with a template:
+   `systemd-creds encrypt`, sealed to the host key, TPM2 or both). systemd
+   decrypts them only into the service's private tmpfs. Available on SLES
+   15 SP7 (systemd 254), openSUSE 16 and RHEL 10. Needs no extra
+   infrastructure. **This is the default recommendation.**
+2. **Files with strict permissions**. The daemon checks permissions at
+   load and refuses group- or world-readable files. Works with config
+   management (Ansible Vault, SOPS) that puts files in place.
+3. **HashiCorp Vault / OpenBao**: short-lived tokens through AppRole or
+   cert auth. Suits sites with a unique password per BMC. Adds a
+   dependency, so it is planned for v2.
+4. **SOPS/age-encrypted YAML fragments**: the decryption key comes through
+   (1). Use this to keep secrets in git.
+5. **Per-BMC passwords** from a file per BMC, common for factory-unique
+   BMC passwords, with a template:
    `bmcpassword: { file: "/etc/conforward/creds/bmc/{{ name }}" }`.
 
-Secrets are held in memory only as long as needed and never logged. SSH
-private keys support passphrase-less keys in files or via (1), or an
-ssh-agent socket.
+The daemon keeps secrets in memory only while it needs them and never
+logs them. SSH private keys can be passphrase-less key files, systemd
+credentials (1), or an ssh-agent socket.
 
 ## Observability
 
@@ -896,33 +937,34 @@ metrics:
 ```
 
 - The SSH frontend (console and admin commands) listens on all interfaces
-  by default (`:2222`). Access is controlled by SSH auth and policy, not by
-  bind address.
-- Structured logs via `log/slog` (JSON to journald).
+  by default (`:2222`). SSH authentication and policy control access, not
+  the bind address.
+- Structured logs through `log/slog`, as JSON to journald.
 
 ## Profiling and benchmarks
 
-- Benchmarks: ring write/read, record chunking, file sink throughput, Kafka
-  batching (against a local `podman` Kafka/Redpanda for integration), authz
-  evaluation over large nodesets.
-- Fleet scale tests: `CONFORWARD_SCALE_NODES=N` runs the mock fleet against
-  the real daemon on loopback (127.x.y.z per node). The mock generator writes
-  sequence-numbered lines (`node seq=N`) so sinks can check for loss and
-  reordering.
-- Targets to validate: 25k consoles/instance at 1 line/s each with <1 core
-  and <3 GiB RSS, plus a burst test (all nodes booting at once, ~50 KiB
-  each, in 60s).
-- IPMI scale needs one UDP socket per mock BMC, so it uses `mockbmc` in a
-  separate process (or several) to keep client and server costs apart.
+- Benchmarks: ring write and read, file sink throughput, Kafka batching,
+  authz evaluation over large nodesets. Kafka integration tests use the
+  `apache/kafka` image in podman.
+- Fleet scale tests: `CONFORWARD_SCALE_NODES=N` runs the mock fleet
+  against the real daemon on loopback, one 127.x.y.z address per node. The
+  mock generator writes sequence-numbered lines (`node seq=N`), so tests
+  can check sinks for loss and reordering.
+- Targets: 25k consoles per instance at 1 line/s each, with less than 1
+  core and less than 3 GiB RSS. Burst test: all nodes boot at once and
+  write 50 KiB each within 60s.
+- IPMI scale needs one UDP socket per mock BMC. The test runs `mockbmc` in
+  one or more separate processes to keep client and server costs
+  apart.
 
 ## Build and cgo
 
 - RPMs build with `CGO_ENABLED=1 -tags netgo`. cgo is used only by
   `os/user`, so group lookups go through glibc NSS (sssd, LDAP, files).
   `netgo` keeps DNS resolution in pure Go.
-- `CGO_ENABLED=0` (or `-tags osusergo`) gives a fully static, pure-Go
-  binary. `os/user` then reads only `/etc/passwd` and `/etc/group`. Sites
-  using that build with sssd/LDAP should put groups in SSH certificates
+- `CGO_ENABLED=0` (or `-tags osusergo`) gives a static, pure-Go binary.
+  `os/user` then reads only `/etc/passwd` and `/etc/group`. Sites that use
+  this build with sssd or LDAP must put groups in SSH certificates
   (`groups@conforward.github.io`) or in local files.
 - `conforwardd --version` and `conforward status` report which lookup
   is compiled in (`nss` or `files`), and the daemon logs it at startup.
@@ -934,12 +976,13 @@ metrics:
   - `conforward` (daemon + CLI + systemd unit + sysusers.d + tmpfiles.d +
     default config marked `%config(noreplace)`)
   - `conforward-mockbmc` (optional)
-- Per-distro differences are small. Unit paths are the same. RHEL 10 and
-  openSUSE 16 use `sysusers.d`. SLES 15 SP7 supports sysusers too, but we
-  add `%pre` fallback scripts. A separate goreleaser `nfpms` entry per
-  distro sets `release` suffixes (`.el10`, `.sles15`, `.suse16`).
-- Hand-written `.spec` (Go vendored tarball) for OBS/Koji builds can come
-  later if wanted.
+- Unit paths are the same on all three distributions. RHEL 10 and
+  openSUSE 16 use `sysusers.d`. SLES 15 SP7 supports sysusers too, and the
+  package also adds `%pre` fallback scripts. One goreleaser `nfpms` entry
+  per distribution sets the `release` suffix (`.el10`, `.sles15`,
+  `.suse16`).
+- A hand-written `.spec` (vendored Go tarball) for OBS or Koji builds is
+  not planned. Add it on request.
 - systemd unit hardening: `DynamicUser=no` (stable owner for logs),
   `User=conforward`, `ProtectSystem=strict`, `ReadWritePaths=/var/log/conforward
   /var/lib/conforward`, `LoadCredentialEncrypted=`, `LimitNOFILE=1048576`,
@@ -957,27 +1000,31 @@ metrics:
 | `pkg/mock/fleet` | N nodes from a nodeset, one loopback IP each, any of SSH/IPMI/websocket, shared host key and TLS cert, optional mTLS, per-node generator |
 | `cmd/mockbmc` | Run a fleet standalone |
 
-Verified against real tools (interop tests skip when the tools are absent):
-OpenSSH (password and key), ipmitool 1.8.19 (`mc info`, `sol info`,
-`sol activate` / `~.`, busy, `sol deactivate`, bad password, unsupported
-suite), and FreeIPMI ipmiconsole 1.6.19 (SOL on suites 3/17, `&.`, bad
-password, `--dont-steal`, "SOL session stolen" notification), and websocat
-1.14.2 (Basic auth, bad password, mTLS, foreign CA rejected, strict mode
-with and without a cert; set `WEBSOCAT=` to point at a binary). FreeIPMI
-rejects ports ≥ 32768, so its tests bind low ports. `ipmitool -t/-b` against
-the mock currently fails with "Invalid command" (no Send Message support).
-See Bridged IPMI SOL.
+Verified against real tools. Interop tests skip when a tool is absent.
+
+- OpenSSH: password and key.
+- ipmitool 1.8.19: `mc info`, `sol info`, `sol activate` / `~.`, busy,
+  `sol deactivate`, bad password, unsupported suite.
+- FreeIPMI ipmiconsole 1.6.19: SOL on suites 3 and 17, `&.`, bad
+  password, `--dont-steal`, "SOL session stolen" notification. FreeIPMI
+  rejects ports ≥ 32768, so its tests bind low ports.
+- websocat 1.14.2: Basic auth, bad password, mTLS, foreign CA rejected,
+  strict mode with and without a cert. Set `WEBSOCAT=` to point at a
+  binary.
+
+`ipmitool -t/-b` against the mock fails with "Invalid command", because
+the mock has no Send Message support. See Bridged IPMI SOL.
 
 Coverage: console 100%, ipmibmc 100%, wsbmc 100%, pki 100%, sshbmc 98.8%,
-fleet 97.8%, mockbmc 93.8%. The remaining lines are error paths that can't be triggered
-deterministically.
+fleet 97.8%, mockbmc 93.8%. The remaining lines are error paths that
+tests cannot trigger deterministically.
 
 ## Decisions
 
 1. **Groups**: cgo `os/user` (glibc NSS) in RPM builds, pure Go with
    `CGO_ENABLED=0`. Documented in Build and cgo.
 2. **Sharding**: weighted rendezvous hashing over a static member list in
-   v1; dynamic membership later uses the same function.
+   v1. Dynamic membership (v2) uses the same function.
 3. **Cross-instance attach**: redirect, no proxying, in v1.
 4. **File timestamps**: RFC 3339 prefix per line by default,
    `timestamps: none` to disable. Events are written as their own lines.
@@ -989,10 +1036,11 @@ deterministically.
 8. **SSH names**: `@conforward.github.io`.
 9. **Reload**: SIGHUP, with the scope described in Reload.
 10. **BMC mapping**: per-node BMC settings come from a shared inventory
-    (`node_inventory`, phoenix-compatible) with Jinja values; a minimal
+    (`node_inventory`, phoenix-compatible) with Jinja values. A minimal
     `nodes.yaml` is required. No external lookup in v1.
-11. **Admin**: reconnect, who, kick, and rekey, gated by `admin.groups`/
-    `admin.users`. No disable/enable; all state lives in config files.
+11. **Admin**: reconnect, who, kick and rekey, limited to `admin.groups`
+    and `admin.users`. No disable or enable command. All state lives in
+    config files.
 12. **Escape**: `~`, changeable with `-e`.
 13. **Listeners**: SSH frontend on all interfaces. Metrics/pprof on
     localhost by default, with optional TLS/mTLS.
@@ -1001,16 +1049,16 @@ deterministically.
 
 ## Open questions
 
-1. **Several consoles behind one BMC**: SSH selects by user (`n0@`,
-   `n1@`). That BMC has no websocket console (probed: no console paths,
-   nothing in Redfish) and no IPMI, so it is SSH-only. Its SSH session
-   limit can't be tested on the running system, so `bmc_limits` defaults to
-   unlimited there and the collector treats a refused or dropped login as
-   busy (backoff, no retry storm). The SSH mock has a per-user console mode
-   to match.
+1. **Several consoles behind one BMC**: SSH selects the console by user
+   (`n0@`, `n1@`). That BMC has no websocket console (probed: no console
+   paths, nothing in Redfish) and no IPMI, so it is SSH-only. Its SSH
+   session limit cannot be tested on the running system. `bmc_limits`
+   therefore defaults to unlimited there, and the collector treats a
+   refused or dropped login as busy: it backs off and does not retry in a
+   loop. The SSH mock has a per-user console mode to match.
 2. **Websocket as the OpenBMC default**: decide after benchmarking it
    against SSH.
 3. **Bridged IPMI (Apollo 80)**: deferred past v1. Confirm the exact
    `-t/-b` (or `-T/-B`) addressing and the chassis BMC's session limit
    before implementing.
-4. **Websocket mTLS on real hardware**: not yet verified.
+4. **Websocket mTLS on real hardware**: not verified.
