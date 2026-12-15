@@ -64,7 +64,7 @@ type ShardMember struct {
 	Name string
 	// Weight is the relative share, default 1. Zero drains the member.
 	Weight float64
-	// Nodes limits the member to a nodeset; empty allows every node.
+	// Nodes limits the member to a nodeset. Empty allows every node.
 	Nodes string
 }
 
@@ -133,7 +133,7 @@ type FileSink struct {
 	} `yaml:"retention"`
 	OpenFiles int `yaml:"open_files"`
 	// FlushMaxDelay is how long a compressed console's output may wait to
-	// fill a frame. Unset means 30s; 0 writes every second.
+	// fill a frame. Unset means 30s. 0 writes every second.
 	FlushMaxDelay *Duration `yaml:"flush_max_delay"`
 }
 

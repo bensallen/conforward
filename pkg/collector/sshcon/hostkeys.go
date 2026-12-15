@@ -34,8 +34,8 @@ const (
 
 // HostKeys verifies host keys against operator-managed known_hosts files,
 // which it never writes, and one TOFU file of learned keys. A key is
-// learned only for a host in neither. Safe for concurrent use; share one
-// per TOFU file across consoles.
+// learned only for a host in neither. HostKeys is safe for concurrent use.
+// Share one per TOFU file across consoles.
 type HostKeys struct {
 	tofuFile string
 	log      *slog.Logger

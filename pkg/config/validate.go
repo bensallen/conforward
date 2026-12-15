@@ -32,7 +32,7 @@ func checkPort(field string, p int) error {
 	return nil
 }
 
-// validate checks settings that don't depend on individual nodes.
+// validate checks settings that do not depend on individual nodes.
 func (c *Config) validate() error {
 	var errs errList
 	if c.Inventory == "" || c.Collect == "" {

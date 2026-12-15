@@ -1,7 +1,7 @@
 // Package shard assigns consoles to conforward instances with weighted
 // rendezvous hashing (Schindelhauer and Schomaker's logarithmic method).
 //
-// Each eligible member scores every key; the best score owns it. Adding,
+// Each eligible member scores every key. The best score owns the key. Adding,
 // removing, or reweighting a member moves only keys to or from that
 // member. The key is the console's BMC endpoint, so consoles that share a
 // BMC land on the same instance.
@@ -33,7 +33,7 @@ type Member struct {
 	Name string
 	// Weight is the member's relative share. Zero drains the member.
 	Weight float64
-	// Nodes limits the member to these nodes; nil allows every node.
+	// Nodes limits the member to these nodes. Nil allows every node.
 	Nodes *nodeset.Set
 }
 

@@ -5,7 +5,7 @@ import "time"
 // period returns the clock-aligned span in loc that contains t. Spans end
 // at least at each midnight, so date fields in the path can change, and at
 // each interval boundary when interval > 0. Intervals under a day align to
-// midnight; intervals of a day or more are whole days counted from the Unix
+// midnight. Intervals of a day or more are whole days counted from the Unix
 // epoch's date.
 func period(t time.Time, loc *time.Location, interval time.Duration) (start, end time.Time) {
 	t = t.In(loc)

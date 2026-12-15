@@ -30,7 +30,7 @@ type Config struct {
 	// Console is the host serial console sessions attach to.
 	Console *console.Console
 	// Consoles maps login names to consoles. A user found here gets that
-	// console; others get Console, or are refused when Console is nil.
+	// console. Other users get Console, or are refused when Console is nil.
 	// One of Console or Consoles is required.
 	Consoles map[string]*console.Console
 	// Passwords maps user names to passwords.
@@ -272,7 +272,7 @@ func (s *Server) handleSession(con *console.Console, ch ssh.Channel, reqs <-chan
 				_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 				_ = ch.Close()
 			}()
-			// Client EOF on stdin does not end the session; the
+			// Client EOF on stdin does not end the session. The
 			// attachment closes when the channel does.
 			go func() { _, _ = io.Copy(att, ch) }()
 		case "break":

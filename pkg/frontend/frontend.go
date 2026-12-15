@@ -6,8 +6,8 @@
 // with the command as JSON in the open payload. Both parse into the same
 // wire.Command values and run the same handlers.
 //
-// Authorization is checked whenever a channel opens, with the groups
-// looked up once when the connection is authenticated.
+// The server checks authorization each time a channel opens. It looks up
+// the user's groups once, when the connection authenticates.
 package frontend
 
 import (
@@ -84,16 +84,16 @@ type Config struct {
 	// Auth authenticates public keys and stores an sshauth.Identity.
 	Auth func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error)
 	// Groups returns a user's groups. Defaults to NSS lookup through
-	// os/user. It is called once per connection.
+	// os/user. The server calls it once per connection.
 	Groups  func(user string) ([]string, error)
 	Backend Backend
 	Policy  *authz.Policy
-	// RWExclusive allows one writer per console; others observe.
+	// RWExclusive allows one writer per console. Others observe.
 	RWExclusive        bool
 	MaxChannelsPerConn int
 	MaxChannelsPerUser int
-	// MaxHandshakes caps connections not yet authenticated; more are
-	// dropped. Default 128.
+	// MaxHandshakes caps connections not yet authenticated. The server
+	// drops connections over the cap. Default 128.
 	MaxHandshakes int
 	Logger        *slog.Logger
 }

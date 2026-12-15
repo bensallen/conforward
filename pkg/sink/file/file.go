@@ -4,7 +4,7 @@
 // "{{ name }}/{{ year }}/{{ month }}/{{ name }}-{{ date }}.log". Every flush
 // interval the sink drains each console's ring cursor, formats the output
 // (optionally with a timestamp per line), and appends it to the file as one
-// compressed frame. There is no goroutine or write buffer per console; the
+// compressed frame. There is no goroutine or write buffer per console. The
 // ring is the buffer.
 //
 // A file rotates when the path changes (a date field rolled over), at
@@ -77,7 +77,7 @@ type Config struct {
 	// Workers defaults to GOMAXPROCS.
 	Workers int
 	Logger  *slog.Logger
-	// Now defaults to time.Now. It is used for retention ages.
+	// Now defaults to time.Now. Retention uses it to compute file ages.
 	Now func() time.Time
 }
 
@@ -324,13 +324,13 @@ type worker struct {
 	out, enc []byte
 }
 
-// Flush writes the output of every console that is due; see FlushMaxDelay.
+// Flush writes the output of every console that is due (see FlushMaxDelay).
 func (s *Sink) Flush() { s.flush(false) }
 
 // FlushAll writes all pending output.
 func (s *Sink) FlushAll() { s.flush(true) }
 
-// due reports whether c's pending output should be written now.
+// due reports whether c's pending output is ready to write.
 func (s *Sink) due(c *console, now time.Time) bool {
 	if s.cfg.FlushMaxDelay <= 0 {
 		return true

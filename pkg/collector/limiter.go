@@ -16,8 +16,8 @@ type Limit struct {
 }
 
 // Limiter enforces per-BMC Limits across all consoles that share a BMC.
-// Limits are read on each Acquire, so a config reload takes effect for
-// later logins.
+// Acquire reads the limits on each call, so a config reload applies to the
+// next login.
 type Limiter struct {
 	limit func(bmc string) Limit
 	now   func() time.Time
@@ -41,8 +41,8 @@ func NewLimiter(fn func(bmc string) Limit) *Limiter {
 	return &Limiter{limit: fn, now: time.Now, bmcs: map[string]*bmcState{}}
 }
 
-// Acquire waits for a session slot and login turn on bmc. The returned
-// release must be called once when the session ends.
+// Acquire waits for a session slot and login turn on bmc. The caller must
+// call the returned release once when the session ends.
 func (l *Limiter) Acquire(ctx context.Context, bmc string) (release func(), err error) {
 	for {
 		lim := l.limit(bmc)

@@ -38,7 +38,7 @@ const (
 
 // Channel requests on an attach channel.
 const (
-	// ReqMode switches between ro and rw; the payload is a ModeRequest.
+	// ReqMode switches between ro and rw. The payload is a ModeRequest.
 	ReqMode = "mode" + Namespace
 	// ReqTakeover makes the channel the console's writer under
 	// rw_exclusive.
@@ -104,7 +104,7 @@ type Attach struct {
 type Tail struct {
 	Nodes string `json:"nodes"`
 	// Lines or Bytes chooses how much retained output to print first.
-	// Lines wins when both are set; neither means 10 lines, as tail(1).
+	// Lines wins when both are set. Neither means 10 lines, as in tail(1).
 	Lines  int  `json:"lines,omitempty"`
 	Bytes  int  `json:"bytes,omitempty"`
 	Follow bool `json:"follow,omitempty"`
@@ -207,7 +207,7 @@ func checkName(field, s string, required bool) error {
 }
 
 // ErrUnknownChannel is returned by DecodeChannel for channel types it
-// doesn't know.
+// does not know.
 var ErrUnknownChannel = errors.New("unknown channel type")
 
 // DecodeChannel decodes a library channel's open payload.
@@ -298,8 +298,8 @@ admin:
   rekey NODESET
 `
 
-// ParseCommand parses an exec command string. Words are separated by
-// spaces; there is no quoting, since nodesets don't need it.
+// ParseCommand parses an exec command string. Spaces separate words.
+// There is no quoting, because nodesets do not need it.
 func ParseCommand(s string) (Command, error) {
 	if len(s) > MaxRequest {
 		return nil, fmt.Errorf("command over %d bytes", MaxRequest)
@@ -435,7 +435,7 @@ func ParseSize(s string) (int, error) {
 }
 
 // Event is a service event on an attach or tail channel. On library
-// channels events are JSON lines on stderr; exec sessions get text.
+// channels, events are JSON lines on stderr. Exec sessions get text.
 type Event struct {
 	Time time.Time `json:"time"`
 	Type string    `json:"type"`

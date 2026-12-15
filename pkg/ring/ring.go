@@ -1,13 +1,13 @@
 // Package ring is a per-console buffer of timestamped output and events.
 //
-// One writer (the collector) appends; any number of Cursors (sinks, live
+// One writer (the collector) appends. Any number of Cursors (sinks, live
 // viewers) read at their own pace. The writer never blocks. A cursor that
 // falls behind the oldest retained byte skips ahead and reports how many
 // bytes it lost.
 //
 // Bytes have absolute offsets that grow for the life of the Ring. The
-// buffer starts small and doubles up to the configured size, so quiet
-// consoles stay cheap.
+// buffer starts at 4 KiB and doubles up to the configured size, so quiet
+// consoles use little memory.
 package ring
 
 import (
@@ -76,8 +76,9 @@ type Ring struct {
 	closed  bool
 }
 
-// New returns a Ring that retains up to size bytes. Up to size/16 entries
-// (at least 64) are kept; past that the oldest output is dropped early.
+// New returns a Ring that retains up to size bytes and up to size/16
+// entries (at least 64). Past the entry limit, the Ring drops the oldest
+// output before the byte buffer is full.
 func New(size int) *Ring {
 	if size < 1 {
 		size = 1
@@ -229,7 +230,7 @@ func (r *Ring) copyOut(dst []byte, off int64) {
 
 // Stats is a snapshot of a Ring.
 type Stats struct {
-	// Head is the total bytes written; Tail the oldest retained offset.
+	// Head is the total bytes written. Tail is the oldest retained offset.
 	Head, Tail int64
 	// Buffer is the allocated buffer size.
 	Buffer  int
@@ -254,7 +255,7 @@ type Cursor struct {
 }
 
 // Cursor returns a cursor that starts back bytes before the newest byte.
-// back 0 reads only new output and events; a negative back starts at the
+// back 0 reads only new output and events. A negative back starts at the
 // oldest retained byte. Otherwise events at or after the start are
 // included.
 func (r *Ring) Cursor(back int) *Cursor {

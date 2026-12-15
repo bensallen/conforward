@@ -28,8 +28,8 @@ type Config struct {
 	Addr string
 	// User is the login name.
 	User string
-	// Password returns the password, or nil for none. It is called on each
-	// dial so credential changes apply on the next connect.
+	// Password returns the password, or nil for none. Dial calls it on each
+	// connect, so credential changes apply on the next connect.
 	Password func() ([]byte, error)
 	// Signers returns public key signers, or nil for none. Called on each
 	// dial.
@@ -47,7 +47,7 @@ type Config struct {
 	// 30s. Negative disables keepalives.
 	KeepaliveInterval time.Duration
 	// KeepaliveMax is how many keepalive intervals may pass without a
-	// reply before the connection is dropped. Default 3.
+	// reply before Run drops the connection. Default 3.
 	KeepaliveMax int
 	// BreakDuration is the break length sent in RFC 4335 requests. Default
 	// 300ms.
@@ -147,8 +147,8 @@ func classify(err error) error {
 	case errors.As(err, &oce) && oce.Reason == ssh.ResourceShortage:
 		return fmt.Errorf("%w: %w", collector.ErrBusy, err)
 	case errors.Is(err, io.EOF), errors.Is(err, syscall.ECONNRESET):
-		// Closed before login finished: a BMC at its session limit
-		// typically drops the connection.
+		// Closed before login finished. A BMC at its session limit drops
+		// the connection this way.
 		return fmt.Errorf("%w: connection closed during login: %w", collector.ErrBusy, err)
 	}
 	return err
@@ -343,8 +343,8 @@ func KeyFile(path string) func() ([]ssh.Signer, error) {
 }
 
 // Agent returns a Signers func backed by the ssh-agent at sock (or
-// $SSH_AUTH_SOCK when empty). One agent connection is shared and redialed
-// if it fails.
+// $SSH_AUTH_SOCK when empty). All calls share one agent connection, and
+// the func redials it after a failure.
 func Agent(sock string) func() ([]ssh.Signer, error) {
 	var mu sync.Mutex
 	var ag agent.ExtendedAgent

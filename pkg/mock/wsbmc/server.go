@@ -3,9 +3,9 @@
 // It mirrors bmcweb's obmc_console handler: wss:// on /console0 (console ID
 // "default") and /console/<id>. Clients authenticate with HTTP Basic auth or
 // a TLS client certificate (mTLS) before the upgrade. Console output is sent
-// as binary frames; text or binary input goes to the host. Like bmcweb, the
-// session limit and unknown console IDs are reported by closing the websocket
-// after the upgrade rather than with an HTTP error.
+// as binary frames. Text or binary input goes to the host. Like bmcweb, the
+// server reports the session limit and unknown console IDs by closing the
+// websocket after the upgrade, not with an HTTP error.
 package wsbmc
 
 import (
@@ -68,7 +68,7 @@ type Config struct {
 	// log in by either method. Empty passwords disable Basic auth for that
 	// user.
 	Passwords map[string]string
-	// NoConsolePrivilege lists users lacking OpenBMCHostConsole; they get 403.
+	// NoConsolePrivilege lists users without OpenBMCHostConsole. They get 403.
 	NoConsolePrivilege []string
 	// DisableBasicAuth turns Basic auth off entirely.
 	DisableBasicAuth bool
@@ -86,7 +86,7 @@ type Config struct {
 	// when empty.
 	Certificate tls.Certificate
 	// MaxSessions limits concurrent websocket sessions. Zero means
-	// DefaultMaxSessions; negative is unlimited.
+	// DefaultMaxSessions. Negative is unlimited.
 	MaxSessions int
 	// PingInterval between server pings. Zero means DefaultPingInterval;
 	// negative disables pings.

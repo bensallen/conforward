@@ -237,7 +237,7 @@ func (ss *session) sendBreak(ctx context.Context) error {
 }
 
 // setMode switches between ro and rw. Under rw_exclusive, rw fails while
-// another session writes; use takeover.
+// another session writes. takeover overrides this.
 func (ss *session) setMode(m wire.Mode) error {
 	return ss.changeMode(m, false)
 }

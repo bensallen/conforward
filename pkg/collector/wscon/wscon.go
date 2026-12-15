@@ -238,7 +238,7 @@ func (c *conn) copy(w io.Writer) error {
 	return c.err
 }
 
-// ping fails the connection when a ping isn't answered within iv.
+// ping fails the connection when a ping is not answered within iv.
 // coder/websocket only sees pongs while a Read is pending, which read
 // guarantees.
 func (c *conn) ping(iv time.Duration, errc chan<- error) {

@@ -36,8 +36,8 @@ type Config struct {
 	// authorized_keys format without options.
 	TrustedUserCAKeys string
 	// AuthorizedKeysFile is a path to an authorized_keys file, where %u
-	// is replaced by the user name and %% by %. It is read on every
-	// attempt, so edits apply immediately.
+	// is replaced by the user name and %% by %. Authenticate reads it on
+	// every attempt, so edits apply immediately.
 	AuthorizedKeysFile string
 	// AuthorizedKeysCommand is an absolute command path and arguments,
 	// split on spaces, with the same tokens. It prints authorized_keys
@@ -264,7 +264,7 @@ func (a *Authenticator) command(user string) ([]byte, string, error) {
 	return out.buf.Bytes(), name, nil
 }
 
-// limitedBuffer keeps the buffer unexported so io.Copy can't bypass Write
+// limitedBuffer keeps the buffer unexported so io.Copy cannot bypass Write
 // through bytes.Buffer's ReadFrom.
 type limitedBuffer struct {
 	buf  bytes.Buffer

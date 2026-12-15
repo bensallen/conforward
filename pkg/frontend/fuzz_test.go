@@ -111,7 +111,7 @@ func FuzzConnection(f *testing.F) {
 		}
 		ch.SendRequest(fuzzRequests[int(reqIdx)%len(fuzzRequests)], true, reqPayload)
 		ch.Write(input)
-		// Output that should leak would follow the input promptly.
+		// Leaked output would arrive directly after the input.
 		h.console("node0001").write("live " + secret + "\n")
 		time.Sleep(time.Millisecond)
 		ch.Close()

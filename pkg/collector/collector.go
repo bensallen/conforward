@@ -3,8 +3,8 @@
 // limits.
 //
 // Protocol packages (sshcon, ipmisol, wscon) implement Dialer. A Dialer
-// logs in and returns a Conn; the supervisor runs it until it fails, then
-// reconnects.
+// logs in and returns a Conn. The supervisor runs the Conn until it fails,
+// then reconnects.
 package collector
 
 import (

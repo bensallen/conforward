@@ -130,7 +130,7 @@ func (s *Server) Start() {
 	}()
 }
 
-// SOLActive reports whether a SOL payload is currently activated.
+// SOLActive reports whether a SOL payload is active.
 func (s *Server) SOLActive() bool {
 	return s.bmc.SOL.ActiveSessionID(1) != 0
 }

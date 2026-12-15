@@ -14,8 +14,8 @@ import (
 
 // LoadOrCreateHostKey reads an OpenSSH private key from path. If path
 // does not exist, it writes a new ed25519 key there (mode 0600) and its
-// public key to path.pub. created reports whether it did. An existing key
-// readable by group or others is refused, as sshd does.
+// public key to path.pub. created reports whether it did. Like sshd, it
+// refuses an existing key that group or others can read.
 func LoadOrCreateHostKey(path string) (key ssh.Signer, created bool, err error) {
 	fi, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -40,7 +40,7 @@ func LoadOrCreateHostKey(path string) (key ssh.Signer, created bool, err error) 
 }
 
 func createHostKey(path string) (ssh.Signer, error) {
-	// None of these fail for ed25519; crypto/rand panics rather than
+	// None of these fail for ed25519. crypto/rand panics instead of
 	// returning an error.
 	_, priv, _ := ed25519.GenerateKey(nil)
 	block, _ := ssh.MarshalPrivateKey(priv, "conforward host key")
@@ -49,7 +49,7 @@ func createHostKey(path string) (ssh.Signer, error) {
 		return nil, err
 	}
 	// Write a temporary file and hard link it into place, so the key is
-	// never seen half-written and two instances sharing a path can't both
+	// never seen half-written and two instances sharing a path cannot both
 	// create it.
 	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
 	os.Remove(tmp)

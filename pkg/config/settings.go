@@ -8,7 +8,7 @@ import (
 
 // Settings are the per-node collector settings. They appear in defaults
 // and in each node's conforward section of the inventory. Unset (nil)
-// fields inherit from earlier layers; see merge.
+// fields inherit from earlier layers (see merge).
 type Settings struct {
 	Enabled   *bool   `yaml:"enabled" inv:"enabled"`
 	Protocol  *string `yaml:"protocol" inv:"protocol"`
@@ -66,8 +66,8 @@ type WebsocketSettings struct {
 }
 
 // merge copies every set field of src over dst. Nested structs merge field
-// by field; pointers, slices, and maps replace whole, so a secret reference
-// in a later layer replaces the earlier one rather than mixing sources.
+// by field. Pointers, slices and maps replace the earlier value as a whole,
+// so a secret reference never mixes sources from two layers.
 func merge(dst, src *Settings) {
 	mergeValue(reflect.ValueOf(dst).Elem(), reflect.ValueOf(src).Elem())
 }
@@ -85,7 +85,7 @@ func mergeValue(dst, src reflect.Value) {
 
 func ptr[T any](v T) *T { return &v }
 
-// builtinDefaults are applied beneath the configured defaults.
+// builtinDefaults is the layer beneath the configured defaults.
 func builtinDefaults() Settings {
 	var s Settings
 	s.Enabled = ptr(true)

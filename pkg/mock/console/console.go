@@ -4,8 +4,8 @@
 // Output written to a Console (the host side) fans out to every Attachment
 // (the BMC side). Input written to an Attachment is recorded and optionally
 // echoed back to all attachments, like a TTY in cooked mode. Each attachment
-// buffers a bounded amount of output; on overflow the oldest bytes are
-// dropped, mimicking a serial overrun.
+// buffers a bounded amount of output. On overflow it drops the oldest
+// bytes, as a serial overrun does.
 //
 // Attachment satisfies go-ipmi's hal.ConsoleConn without importing it.
 package console
@@ -43,7 +43,7 @@ func WithInputHandler(fn func(c *Console, p []byte)) Option {
 	return func(c *Console) { c.onInput = fn }
 }
 
-// Console is a fan-out serial console. The zero value is not usable; use New.
+// Console is a fan-out serial console. The zero value is not usable. Use New.
 type Console struct {
 	mu        sync.Mutex
 	atts      map[*Attachment]struct{}
@@ -129,7 +129,7 @@ func (c *Console) Breaks() int {
 	return c.breaks
 }
 
-// Close detaches all attachments; their reads return io.EOF once drained.
+// Close detaches all attachments. Their reads return io.EOF once drained.
 func (c *Console) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

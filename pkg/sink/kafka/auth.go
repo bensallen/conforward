@@ -27,8 +27,8 @@ type TLSFiles struct {
 	InsecureSkipVerify bool
 }
 
-// ClientTLS builds a TLS client config. Without a CAFile the system roots
-// are used.
+// ClientTLS builds a TLS client config. Without a CAFile it uses the system
+// roots.
 func ClientTLS(f TLSFiles) (*tls.Config, error) {
 	tc := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: f.InsecureSkipVerify}
 	if f.CAFile != "" {

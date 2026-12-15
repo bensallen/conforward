@@ -133,7 +133,7 @@ func (st *stream) format(e wire.Event) string {
 			msg += " (" + e.Message + ")"
 		}
 	}
-	// Messages can carry BMC or user text; keep them on one line.
+	// Messages can carry BMC or user text. Keep each on one line.
 	msg = strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f {
 			return ' '
@@ -173,7 +173,7 @@ func (st *stream) exit(err error) {
 	})
 }
 
-// closeAfter closes the channel if exit hasn't finished st.drain after
+// closeAfter closes the channel if exit has not finished st.drain after
 // ctx is done. A write to a client that stopped reading blocks
 // until the channel closes, so this is how a kick reaches a stalled
 // client.

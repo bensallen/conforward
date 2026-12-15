@@ -9,7 +9,7 @@
 // event and reason headers.
 //
 // The ring is the buffer. While the producer holds MaxBufferedBytes, for
-// example during a Kafka outage, the sink stops reading cursors; the rings
+// example during a Kafka outage, the sink stops reading cursors. The rings
 // then drop their oldest output, and the sink reports the loss as a "lost"
 // event once it catches up. Collection and other sinks never wait on Kafka.
 package kafka
@@ -62,7 +62,7 @@ type Config struct {
 	SASL sasl.Mechanism
 	// Compression is "zstd", "lz4", "snappy", "gzip", or "none".
 	Compression string
-	// Linger is how often consoles are read; defaults to 50ms.
+	// Linger is how often the sink reads consoles. Defaults to 50ms.
 	Linger time.Duration
 	// MaxBufferedBytes defaults to 1 GiB.
 	MaxBufferedBytes int64
@@ -131,7 +131,7 @@ func compression(name string) (kgo.CompressionCodec, error) {
 // before TryProduce starts failing records.
 const slack = 1 << 20
 
-// New returns a Sink. It does not contact the brokers; call Run to start
+// New returns a Sink. It does not contact the brokers. Call Run to start
 // producing.
 func New(cfg Config) (*Sink, error) {
 	if len(cfg.Brokers) == 0 || cfg.Topic == "" {
@@ -243,7 +243,7 @@ func (s *Sink) Run(done <-chan struct{}, flushTimeout time.Duration) {
 }
 
 // Close reads all pending output, waits up to timeout for delivery, and
-// closes the client. Records still buffered after timeout are dropped.
+// closes the client. It drops records still buffered after timeout.
 func (s *Sink) Close(timeout time.Duration) {
 	s.collect(true)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -305,8 +305,8 @@ func (s *Sink) produce(c *console, b ring.Batch) {
 		}
 		s.cl.TryProduce(context.Background(), s.record(c, t, off, nil, EventLost, strconv.FormatInt(b.Lost, 10)+" bytes: kafka sink fell behind"), s.done)
 	}
-	// One allocation holds every value in the batch; entry data is only
-	// valid until the next read, and Kafka holds values until delivery.
+	// One allocation holds every value in the batch. Entry data is valid
+	// only until the next read, and Kafka holds values until delivery.
 	n := 0
 	for _, e := range b.Entries {
 		n += len(e.Data)

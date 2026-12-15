@@ -57,8 +57,8 @@ func (c *conn) split(nodes []string) split {
 	return sp
 }
 
-// report sends events for nodes that won't be served here, and returns
-// the exit error when none will.
+// report sends events for nodes that this instance does not serve. It
+// returns the exit error when it serves none.
 func (sp *split) report(ctx context.Context, st *stream) error {
 	owners := make([]string, 0, len(sp.remote))
 	for o := range sp.remote {
