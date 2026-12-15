@@ -107,6 +107,15 @@ func (e *env) files() []string {
 	return out
 }
 
+func (e *env) size(rel string) int64 {
+	e.t.Helper()
+	fi, err := os.Stat(filepath.Join(e.root, rel))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return fi.Size()
+}
+
 func (e *env) read(rel string) string {
 	e.t.Helper()
 	b, err := os.ReadFile(filepath.Join(e.root, rel))
@@ -142,9 +151,15 @@ func TestWriteCompressed(t *testing.T) {
 			r.Write(day.Add(time.Second), []byte("root\n"))
 			r.Event(day.Add(2*time.Second), ring.Event{Type: "disconnected", Reason: "EOF"})
 			e.s.Flush()
-			e.s.Flush() // nothing new
 			ext := map[string]string{"zstd": ".zst", "gzip": ".gz", "none": ""}[comp]
 			name := "node0001/2026/12/node0001-2026-12-11.log" + ext
+			// With nothing new, no flush writes a frame, empty or not.
+			before, size := e.s.Stats().Bytes, e.size(name)
+			e.s.Flush()
+			e.s.FlushAll()
+			if got := e.s.Stats().Bytes; got != before || e.size(name) != size {
+				t.Fatalf("idle flush wrote: bytes %d -> %d, size %d -> %d", before, got, size, e.size(name))
+			}
 			if got := e.files(); !slices.Equal(got, []string{name}) {
 				t.Fatalf("files = %v", got)
 			}
