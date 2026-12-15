@@ -6,9 +6,10 @@ Status: the design is agreed. Implementation is in progress.
   `pkg/config` (on `github.com/bensallen/node_inventory`), `pkg/collector`
   with the `sshcon`, `ipmisol` and `wscon` collectors, `pkg/ring`,
   `pkg/sink/file`, `pkg/sink/kafka`, `pkg/authz`, `pkg/shard`,
-  `pkg/sshauth`, `pkg/frontend` and `pkg/wire`.
-- Not implemented: `cmd/conforwardd`, `pkg/client`, `cmd/conforward`,
-  metrics, audit and packaging.
+  `pkg/sshauth`, `pkg/frontend`, `pkg/wire`, and `cmd/conforwardd` with
+  `internal/daemon`.
+- Not implemented: `pkg/client`, `cmd/conforward`, metrics, audit and
+  packaging.
 
 Decisions and open questions are at the end.
 
@@ -61,7 +62,7 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
 | `pkg/authz`               | Policy evaluation (user/group × nodeset → none/ro/rw) |
 | `pkg/client`              | Go client library (SSH transport) |
 | `pkg/shard`               | Node-to-instance assignment (weighted rendezvous hashing) |
-| `cmd/conforwardd`         | Daemon |
+| `cmd/conforwardd`, `internal/daemon` | Daemon: flags and signals; wiring of collectors, rings, sinks and frontend; reload |
 | `cmd/conforward`          | User CLI: `console`, `logs`, `status`, `nodes`, and admin commands |
 | `pkg/mock/...`, `cmd/mockbmc` | Mock BMCs |
 
@@ -658,10 +659,16 @@ effect and the daemon logs the error.
   - `bmc_limits`;
   - console policy and admin groups: existing sessions are checked again,
     and sessions that lost access are closed or demoted to RO;
-  - file sink paths and retention.
-- Needs a restart: listen addresses, host key, `shard`, Kafka connection
-  settings. A reload that changes these logs a warning and ignores
-  them.
+  - `console.mode` between `ro` and `rw`;
+  - `console.scrollback`, for consoles added after the reload;
+  - file sink paths;
+  - the TOFU file, read again.
+- A changed console keeps its ring. Sinks and attached sessions continue
+  across the reconnect.
+- A reload that changes `shard` fails. The old config stays in effect.
+- Needs a restart: `instance`, the other `console` settings, the other
+  file sink settings, all Kafka sink settings, and `metrics`. A reload
+  that changes these logs a warning and ignores them.
 
 ## Interactive console and authorization
 
@@ -875,7 +882,10 @@ websocket frontend can be added with the web UI.
 - `conforward logs tail NODESET [--since 5m]`
 - `conforward nodes NODESET` / `conforward status`
 - Admin: `conforward reconnect|kick NODESET`, `conforward who`
-- `conforwardd --config /etc/conforward/conforward.yaml`
+- `conforwardd [--config /etc/conforward/conforward.yaml] [--check]
+  [--log-level LEVEL] [--log-format json|text] [--version]`. `SIGHUP`
+  reloads. `SIGINT` and `SIGTERM` stop the daemon after the sinks write
+  the remaining output.
 - `mockbmc`
 
 Kafka search hashes nodes to partitions with the producer's murmur2
