@@ -6,10 +6,10 @@ Status: the design is agreed. Implementation is in progress.
   `pkg/config` (on `github.com/bensallen/node_inventory`), `pkg/collector`
   with the `sshcon`, `ipmisol` and `wscon` collectors, `pkg/ring`,
   `pkg/sink/file`, `pkg/sink/kafka`, `pkg/authz`, `pkg/shard`,
-  `pkg/sshauth`, `pkg/frontend`, `pkg/wire`, and `cmd/conforwardd` with
-  `internal/daemon`.
-- Not implemented: `pkg/client`, `cmd/conforward`, metrics, audit and
-  packaging.
+  `pkg/sshauth`, `pkg/frontend`, `pkg/wire`, `pkg/client`, and
+  `cmd/conforwardd` with `internal/daemon`.
+- Not implemented: `cmd/conforward`, the Kafka log reader, metrics, audit
+  and packaging.
 
 Decisions and open questions are at the end.
 
@@ -785,13 +785,18 @@ override, and reload.
 The CLI uses only this library, so the project uses its own API.
 
 ```go
-c, err := client.Dial(ctx, "conforward.example:2222", client.WithSSHAgent(), client.WithKnownHosts(path))
+c, err := client.Dial(ctx, "conforward.example:2222", client.Config{
+	User:            "alice",
+	Auth:            []ssh.AuthMethod{ssh.PublicKeysCallback(agent.Signers)},
+	HostKeyCallback: knownHosts,
+})
 defer c.Close()
 
-nodes, _ := c.Nodes(ctx, "node[001-100]")            // state, owner instance, last data time
-s, _ := c.Attach(ctx, "node001", client.ReadOnly(), client.Replay(16<<10))
-io.Copy(os.Stdout, s)                                  // s implements io.ReadWriteCloser
+nodes, _ := c.Nodes(ctx, "node[001-100]")  // state, owner instance, last data time
+s, _ := c.Attach(ctx, "node001", client.AttachOptions{Mode: wire.ModeRO, Replay: 16 << 10})
+io.Copy(os.Stdout, s)                       // s implements io.ReadWriteCloser
 s.Break(ctx)
+c.Tail(ctx, "node[001-004]", client.TailOptions{Follow: true}, func(r wire.Record) error { ... })
 
 // Kafka-side reading, no daemon needed:
 r, _ := logs.NewKafkaReader(kcfg)
@@ -799,10 +804,31 @@ for rec := range r.Search(ctx, logs.Query{Nodes: "node[001-004]", Since: t0, Unt
 for rec := range r.Tail(ctx, logs.Query{Nodes: "node[001-004]"}) { ... }
 ```
 
+The caller supplies the SSH authentication methods and the host key
+check. The CLI builds them from the SSH agent, key files and
+`known_hosts`.
+
+Redirects and fan-out:
+
+- `Attach` follows a redirect rejection to the owner, once. A second
+  redirect returns a `RedirectError`.
+- `Tail` starts a tail on each owner named by a redirect event from the
+  dialed instance, and merges the records. Calls to the callback do not
+  overlap.
+- `Nodes` and the admin commands send the request to the dialed
+  instance, then send it again to each owner for that owner's nodes. When
+  an owner fails, its nodes keep state `remote` and the call returns the
+  other results with an error.
+- `Who` asks the dialed instance, then each owner found through `nodes`.
+- The client follows one hop only. It caps a fan-out at 256 owners,
+  splits nodesets to fit the 4 KiB request limit, and accepts only
+  `host:port` owners. Every owner connection passes the same host key
+  check.
+
 ### SSH transport details
 
-- One SSH connection per `client.Dial`, and one channel per `Attach` or
-  `Tail`. A multi-node attach or tail authenticates once. The daemon
+- One SSH connection per instance per `client.Client`, and one channel
+  per `Attach` or `Tail`. A multi-node attach or tail authenticates once. The daemon
   checks authz each time a channel opens.
 - Two channel types, served by the same handler:
   - `session` (stock OpenSSH): `exec`/`shell` with a command string
