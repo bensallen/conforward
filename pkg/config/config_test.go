@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -28,6 +29,9 @@ func TestLoadExample(t *testing.T) {
 	}
 	if c.Instance != "cf-cfhost" || c.Sinks.Kafka.ClientID != "conforward-cfhost" {
 		t.Fatalf("instance %q client_id %q", c.Instance, c.Sinks.Kafka.ClientID)
+	}
+	if n := c.InventorySize(); n != len(c.Inv().Nodes()) || n == 0 {
+		t.Errorf("InventorySize = %d", n)
 	}
 	want := []Node{
 		{Name: "login01", BMC: "login01-ipmi", Protocol: ProtocolIPMI, ReconnectMin: 2 * time.Second, ReconnectMax: 10 * time.Minute,
@@ -315,10 +319,27 @@ func TestRestartRequired(t *testing.T) {
 	changed.Sinks.Kafka.Brokers = []string{"other:9093"}
 	changed.Shard.Self = "cf2.example:2222"
 	changed.Console.Policy = nil
+	changed.Console.Scrollback = 1 << 20
 	got := RestartRequired(old, changed)
-	want := []string{"shard", "console.listen", "sinks.kafka"}
+	want := []string{"shard", "sinks.kafka", "console"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(c *Config)
+		want   []string
+	}{
+		{"file path", func(c *Config) { c.Sinks.File.Path = "{{ name }}.log" }, nil},
+		{"file retention", func(c *Config) { c.Sinks.File.Retention.MaxFiles = 7 }, []string{"sinks.file"}},
+		{"ro", func(c *Config) { c.Console.Mode = "ro" }, nil},
+		{"off", func(c *Config) { c.Console.Mode = "off" }, []string{"console"}},
+	} {
+		changed, _ = Load("testdata/example.yaml")
+		tt.change(changed)
+		if got := RestartRequired(old, changed); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }
 
@@ -488,6 +509,20 @@ func TestShard(t *testing.T) {
 		if len(c.Nodes()) == 0 {
 			t.Errorf("%s collects nothing", self)
 		}
+		mine := map[string]bool{}
+		for _, n := range c.Nodes() {
+			mine[n.Name] = true
+		}
+		for i := 1; i <= 40; i++ {
+			name := fmt.Sprintf("n%d", i)
+			o, _ := m.Owner(name, name+"-bmc")
+			if got := c.Owner(name); mine[name] && got != "" || !mine[name] && got != o {
+				t.Errorf("%s: Owner(%s) = %q, shard owner %s", self, name, got, o)
+			}
+		}
+	}
+	if c, _ := parseT(t, sshOK+"collect: 'n[1-40]'", nodes); c.Owner("n1") != "" {
+		t.Errorf("Owner without shard = %q", c.Owner("n1"))
 	}
 	if len(all) != 40 {
 		t.Errorf("collected %d of 40 nodes", len(all))

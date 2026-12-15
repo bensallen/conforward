@@ -188,10 +188,18 @@ func RestartRequired(old, new *Config) []string {
 	}
 	check("instance", old.Instance, new.Instance)
 	check("shard", old.Shard, new.Shard)
-	check("console.listen", old.Console.Listen, new.Console.Listen)
-	check("console.host_key", old.Console.HostKey, new.Console.HostKey)
+	of, nf := old.Sinks.File, new.Sinks.File
+	of.Path, nf.Path = "", ""
+	check("sinks.file", of, nf)
 	check("sinks.kafka", old.Sinks.Kafka, new.Sinks.Kafka)
-	check("sinks.file.enabled", old.Sinks.File.Enabled, new.Sinks.File.Enabled)
+	// The policy carries the mode, so ro and rw apply live. Scrollback
+	// applies to consoles added later.
+	oc, nc := old.Console, new.Console
+	oc.Policy, nc.Policy, oc.Scrollback, nc.Scrollback = nil, nil, 0, 0
+	if oc.Mode != "off" && nc.Mode != "off" {
+		oc.Mode, nc.Mode = "", ""
+	}
+	check("console", oc, nc)
 	check("metrics", old.Metrics, new.Metrics)
 	return out
 }

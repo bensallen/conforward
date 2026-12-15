@@ -49,7 +49,7 @@ func (l *errList) err() error {
 
 // resolve builds c.nodes, c.limits and the file path template from inv.
 func (c *Config) resolve(inv *inventory.Inventory) error {
-	c.inv = inv
+	c.inv, c.invSize = inv, len(inv.Nodes())
 	var errs errList
 	names, err := inv.Expand(c.Collect)
 	if err != nil {
@@ -68,9 +68,10 @@ func (c *Config) resolve(inv *inventory.Inventory) error {
 	base := builtinDefaults()
 	merge(&base, &c.Defaults)
 	type result struct {
-		n   Node
-		ok  bool
-		err error
+		n     Node
+		ok    bool
+		owner string
+		err   error
 	}
 	results := make([]result, len(names))
 	workers := min(runtime.GOMAXPROCS(0), len(names))
@@ -79,19 +80,21 @@ func (c *Config) resolve(inv *inventory.Inventory) error {
 		wg.Go(func() {
 			for i := w; i < len(names); i += workers {
 				r := &results[i]
-				r.n, r.ok, r.err = c.resolveNode(inv, names[i], &base)
+				r.n, r.ok, r.owner, r.err = c.resolveNode(inv, names[i], &base)
 			}
 		})
 	}
 	wg.Wait()
 	nodes := make([]Node, 0, len(names))
+	owners := map[string]string{}
 	for i, r := range results {
-		if r.err != nil {
+		switch {
+		case r.err != nil:
 			errs.add(fmt.Errorf("node %s: %w", names[i], r.err))
-			continue
-		}
-		if r.ok {
+		case r.ok:
 			nodes = append(nodes, r.n)
+		case r.owner != "":
+			owners[names[i]] = r.owner
 		}
 	}
 
@@ -113,34 +116,36 @@ func (c *Config) resolve(inv *inventory.Inventory) error {
 	if err := errs.err(); err != nil {
 		return err
 	}
-	c.nodes = nodes
+	c.nodes, c.owners = nodes, owners
 	return nil
 }
 
 // resolveNode builds a node from its inventory keys over base. It returns
-// false for a disabled node.
-func (c *Config) resolveNode(inv *inventory.Inventory, name string, base *Settings) (Node, bool, error) {
+// false for a disabled node, and false with the owner for a node another
+// shard member collects.
+func (c *Config) resolveNode(inv *inventory.Inventory, name string, base *Settings) (Node, bool, string, error) {
 	in, err := inv.Node(name)
 	if err != nil {
-		return Node{}, false, errors.New("in collect but not in the inventory")
+		return Node{}, false, "", errors.New("in collect but not in the inventory")
 	}
 	var bmc keys.BMC
 	if err := in.DecodeKeys(&bmc); err != nil {
-		return Node{}, false, err
+		return Node{}, false, "", err
 	}
 	if c.shard != nil && bmc.Host != "" && !c.shard.Mine(name, bmc.Host) {
-		return Node{}, false, nil
+		owner, _ := c.shard.Owner(name, bmc.Host)
+		return Node{}, false, owner, nil
 	}
 	s := *base
 	if in.Has(Section) {
 		var own Settings
 		if err := in.Decode(Section, &own); err != nil {
-			return Node{}, false, err
+			return Node{}, false, "", err
 		}
 		merge(&s, &own)
 	}
 	if !deref(s.Enabled) {
-		return Node{}, false, nil
+		return Node{}, false, "", nil
 	}
 
 	n := Node{
@@ -151,10 +156,10 @@ func (c *Config) resolveNode(inv *inventory.Inventory, name string, base *Settin
 		ReconnectMax: deref(s.Reconnect.Max).D(),
 	}
 	if n.BMC == "" {
-		return Node{}, false, errors.New("bmc is not set")
+		return Node{}, false, "", errors.New("bmc is not set")
 	}
 	if n.ReconnectMin <= 0 || n.ReconnectMax < n.ReconnectMin {
-		return Node{}, false, fmt.Errorf("reconnect: need 0 < min <= max, got min %v max %v", n.ReconnectMin, n.ReconnectMax)
+		return Node{}, false, "", fmt.Errorf("reconnect: need 0 < min <= max, got min %v max %v", n.ReconnectMin, n.ReconnectMax)
 	}
 
 	user := func(p *string) string {
@@ -192,7 +197,7 @@ func (c *Config) resolveNode(inv *inventory.Inventory, name string, base *Settin
 			Steal:    deref(x.Steal),
 		}
 		if n.IPMI.CipherSuite, err = parseCipherSuite(string(deref(x.CipherSuite))); err != nil {
-			return Node{}, false, err
+			return Node{}, false, "", err
 		}
 	case ProtocolWebsocket:
 		x := s.Websocket
@@ -213,12 +218,12 @@ func (c *Config) resolveNode(inv *inventory.Inventory, name string, base *Settin
 			n.Websocket.User, n.Websocket.Password = deref(x.Auth.User), deref(x.Auth.Password)
 		}
 	default:
-		return Node{}, false, fmt.Errorf("unknown protocol %q (want ssh, ipmi, or websocket)", n.Protocol)
+		return Node{}, false, "", fmt.Errorf("unknown protocol %q (want ssh, ipmi, or websocket)", n.Protocol)
 	}
 	if err := c.validateNode(&n); err != nil {
-		return Node{}, false, err
+		return Node{}, false, "", err
 	}
-	return n, true, nil
+	return n, true, "", nil
 }
 
 // FilePath returns the file sink path function for a node: sinks.file.path

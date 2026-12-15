@@ -41,8 +41,10 @@ type Config struct {
 	Metrics   Metrics          `yaml:"metrics"`
 
 	inv      *inventory.Inventory
+	invSize  int
 	filePath *inventory.Template
 	nodes    []Node
+	owners   map[string]string
 	limits   limitTable
 	policy   *authz.Policy
 	shard    *shard.Map
@@ -265,6 +267,9 @@ func (c *Config) Policy() *authz.Policy { return c.policy }
 
 // ShardMap returns the shard layout, or nil without a shard section.
 func (c *Config) ShardMap() *shard.Map { return c.shard }
+
+// InventorySize returns the number of nodes in the inventory.
+func (c *Config) InventorySize() int { return c.invSize }
 
 // Inv returns the loaded inventory.
 func (c *Config) Inv() *inventory.Inventory { return c.inv }

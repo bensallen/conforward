@@ -69,6 +69,11 @@ type Websocket struct {
 // Nodes returns the enabled nodes in collect, in nodeset order.
 func (c *Config) Nodes() []Node { return c.nodes }
 
+// Owner returns the shard member that collects a node in collect that
+// this instance does not collect. It returns "" for a node no member
+// collects, a disabled node, or a node outside collect.
+func (c *Config) Owner(node string) string { return c.owners[node] }
+
 // Limit returns the limit for a BMC endpoint: its own entry in bmc_limits,
 // else the "default" entry, else no limit.
 func (c *Config) Limit(bmc string) Limit {
