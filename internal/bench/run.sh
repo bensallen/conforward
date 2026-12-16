@@ -16,7 +16,7 @@
 #   AUX_CPUS   CPUs for the broker and load generator (12-15)
 #   SPAN       consoles per tail (1000)
 #   HOLD       split modes: nodeset the frontend keeps subscribed (none)
-#   PROFILE    file prefix: write PREFIX.cpu and PREFIX.trace for the collector
+#   PROFILE    file prefix: write PREFIX-{collector,frontend,load}.{cpu,trace,heap}
 #
 # The collector runs in a scope with CPUWeight=1000. In split modes the
 # frontend shares SVC_CPUS in a scope with CPUWeight=100, FRONT_CPU and
@@ -47,7 +47,7 @@ sleep 1
 coll=(-consoles "$CONSOLES" -rate "$RATE" -files files -keys keys
 	-warmup "${WARMUP}s" -duration "${DURATION}s" -out c.json)
 if [ -n "${PROFILE:-}" ]; then
-	coll+=(-cpuprofile "$PROFILE.cpu" -trace "$PROFILE.trace")
+	coll+=(-profile "$PROFILE-collector")
 fi
 burn=0
 loadscen=$scenario
@@ -70,7 +70,7 @@ split | splittls)
 	cpid=$!
 	sleep 2
 	systemd-run --user --scope --quiet -p CPUWeight=100 -p CPUQuota="$FRONT_CPU" -p MemoryMax="$FRONT_MEM" \
-		taskset -c "$SVC_CPUS" "$BENCH" frontend -feed "$feed" -ssh "$ssh_addr" -keys keys -burn "$burn" -hold "${HOLD:-}" \
+		taskset -c "$SVC_CPUS" "$BENCH" frontend -feed "$feed" -ssh "$ssh_addr" -keys keys -burn "$burn" -hold "${HOLD:-}" ${PROFILE:+-profile "$PROFILE-frontend"} \
 		-warmup "$((WARMUP - 2))s" -duration "${DURATION}s" -out f.json &
 	pids+=($!)
 	;;
@@ -87,7 +87,7 @@ for _ in $(seq 100); do
 	sleep 0.1
 done
 taskset -c "$AUX_CPUS" "$BENCH" load -ssh "$ssh_addr" -keys keys -scenario "$loadscen" -n "${n:-1}" \
-	-consoles "$CONSOLES" -span "${SPAN:-1000}" -warmup "$((WARMUP - 3))s" -duration "${DURATION}s" -out l.json
+	-consoles "$CONSOLES" -span "${SPAN:-1000}" -warmup "$((WARMUP - 3))s" -duration "${DURATION}s" -out l.json ${PROFILE:+-profile "$PROFILE-load"}
 wait "$cpid"
 [ -s f.json ] || echo null >f.json
 jq -c --arg mode "$mode" --arg scen "$scenario" --argjson n "$n" \

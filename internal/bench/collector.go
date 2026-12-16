@@ -12,8 +12,6 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/metrics"
-	"runtime/pprof"
-	"runtime/trace"
 	"strconv"
 	"sync"
 	"syscall"
@@ -180,8 +178,7 @@ func collect(args []string) error {
 	warmup := fs.Duration("warmup", 15*time.Second, "time before measuring")
 	dur := fs.Duration("duration", 45*time.Second, "measured time")
 	out := fs.String("out", "", "result file")
-	cpuprofile := fs.String("cpuprofile", "", "write a CPU profile of the measured window")
-	traceFile := fs.String("trace", "", "write an execution trace of the first 5s of the measured window")
+	profile := fs.String("profile", "", "write PREFIX.cpu and PREFIX.trace for the measured window")
 	shells := fs.Int("shells", 0, "consoles, from node00000, that run a mock shell instead of a writer")
 	bmcDelay := fs.Duration("bmc-delay", 0, "mock shell: delay before each reply, as a BMC round trip")
 	feedInterval := fs.Duration("feed-interval", 0, "feed poll interval (split); 0 is the default")
@@ -273,25 +270,12 @@ func collect(args []string) error {
 	fileLag.reset()
 	ks0 := ks.Stats()
 	w := startWindow()
-	if *cpuprofile != "" {
-		f, err := os.Create(*cpuprofile)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		pprof.StartCPUProfile(f)
-	}
-	if *traceFile != "" {
-		f, err := os.Create(*traceFile)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		trace.Start(f)
-		time.AfterFunc(min(5*time.Second, *dur), trace.Stop)
+	stopProfile, err := startProfile(*profile)
+	if err != nil {
+		return err
 	}
 	sleepCtx(ctx, *dur)
-	pprof.StopCPUProfile()
+	stopProfile()
 	res := collectResult{Mode: *mode, Consoles: *n, Rate: *rate,
 		Writes: writes.summary(), Late: late.summary(), KafkaLag: kafkaLag.summary(), FileLag: fileLag.summary()}
 	res.CPU, res.MaxRSSMiB, res.SchedLat, res.GCPause, res.GCCycles = w.end()

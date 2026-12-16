@@ -74,6 +74,7 @@ func load(args []string) error {
 	warmup := fs.Duration("warmup", 15*time.Second, "time before measuring")
 	dur := fs.Duration("duration", 45*time.Second, "measured time")
 	out := fs.String("out", "", "result file")
+	profile := fs.String("profile", "", "write PREFIX.cpu and PREFIX.trace for the measured window")
 	fs.Parse(args)
 
 	kb, err := os.ReadFile(filepath.Join(*keyDir, "user_key"))
@@ -206,7 +207,12 @@ func load(args []string) error {
 	lines.Store(0)
 	logins.Store(0)
 	lost.Store(0)
+	stopProfile, err := startProfile(*profile)
+	if err != nil {
+		return err
+	}
 	sleepCtx(ctx, *dur)
+	stopProfile()
 	res.Latency, res.LoginLat = lat.summary(), loginLat.summary()
 	res.Lines, res.Logins, res.Failed, res.Lost = lines.Load(), logins.Load(), failed.Load(), lost.Load()
 	cancel()

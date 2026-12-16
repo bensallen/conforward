@@ -39,6 +39,7 @@ func front(args []string) error {
 	warmup := fs.Duration("warmup", 15*time.Second, "time before measuring")
 	dur := fs.Duration("duration", 45*time.Second, "measured time")
 	out := fs.String("out", "", "result file")
+	profile := fs.String("profile", "", "write PREFIX.cpu and PREFIX.trace for the measured window")
 	fs.Parse(args)
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -74,7 +75,13 @@ func front(args []string) error {
 	go func() {
 		sleepCtx(ctx, *warmup)
 		w := startWindow()
+		stopProfile, err := startProfile(*profile)
+		if err != nil {
+			slog.Error("bench: profile", "err", err)
+			stopProfile = func() {}
+		}
 		sleepCtx(ctx, *dur)
+		stopProfile()
 		if ctx.Err() != nil {
 			return
 		}
