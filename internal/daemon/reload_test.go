@@ -31,8 +31,8 @@ func TestReload(t *testing.T) {
 `, logs, kc.ListenAddrs()[0])
 	e.config("node[1-2]", sinks)
 	d := e.start()
-	e.waitUp(d.Daemon, "node1", "node2")
-	ring1 := backend{d.Daemon}.Locate("node1").Console.Ring()
+	e.waitUp(d, "node1", "node2")
+	ring1 := backend{d.Daemon}.Console("node1").Ring()
 
 	// An invalid config leaves the running one in effect.
 	e.config("node[1-2]", sinks+"bogus: 1\n")
@@ -55,17 +55,17 @@ func TestReload(t *testing.T) {
 		t.Error("no restart warning for sinks.kafka")
 	}
 	waitFor(t, "node1 on websocket", func() bool {
-		ns := e.nodes(d.Daemon)
+		ns := e.nodes(d)
 		_, has2 := ns["node2"]
 		return !has2 && ns["node1"].State == "up" && ns["node1"].Connects == 1 && ns["node3"].State == "up"
 	})
 	// The ring outlives the protocol change, so sinks and attached users
 	// continue.
-	if (backend{d.Daemon}).Locate("node1").Console.Ring() != ring1 {
+	if (backend{d.Daemon}).Console("node1").Ring() != ring1 {
 		t.Error("node1 ring replaced on reload")
 	}
-	if loc := (backend{d.Daemon}).Locate("node2"); loc.Console != nil || loc.Owner != "" {
-		t.Errorf("Locate(node2) = %+v", loc)
+	if c := (backend{d.Daemon}).Console("node2"); c != nil {
+		t.Errorf("Console(node2) = %v", c)
 	}
 
 	// An unchanged config changes nothing. An unreadable TOFU file is
@@ -141,8 +141,8 @@ func TestRekey(t *testing.T) {
 	e.inventory(map[string]string{"node1": "ssh", "node2": "websocket"})
 	e.config("node[1-2]", "")
 	d := e.start()
-	e.waitUp(d.Daemon, "node1", "node2")
-	if out, err := e.ssh(d.Daemon, "rekey node1"); err != nil || !strings.Contains(out, "node1") {
+	e.waitUp(d, "node1", "node2")
+	if out, err := e.ssh(d, "rekey node1"); err != nil || !strings.Contains(out, "node1") {
 		t.Fatalf("rekey = %q, %v", out, err)
 	}
 	waitFor(t, "relearned key", func() bool {
@@ -173,8 +173,80 @@ func TestRekey(t *testing.T) {
 		t.Error("Rekey with an unwritable TOFU file succeeded")
 	}
 
-	c := b.Locate("node2").Console
+	c := b.Console("node2")
 	if err := c.Break(context.Background()); !errors.Is(err, collector.ErrUnsupported) {
 		t.Errorf("websocket Break = %v", err)
 	}
+}
+
+// TestFrontendReload applies a policy change in the frontend, and keeps
+// the running config for a config the frontend rejects.
+func TestFrontendReload(t *testing.T) {
+	e := newEnv(t, "node1", "127.81.11.1")
+	e.inventory(map[string]string{"node1": "ssh"})
+	e.config("node1", "")
+	d := e.start()
+	if d.FeedAddr() == nil {
+		t.Fatal("no feed address")
+	}
+	e.waitUp(d, "node1")
+	f := d.front
+	base, _ := os.ReadFile(filepath.Join(e.dir, "conforward.yaml"))
+	tests := []struct {
+		name, old, new, want string
+	}{
+		{"invalid", "", "bogus: 1\n", "bogus"},
+		{"shard", "", "shard: {self: a:1, members: [a:1, b:1]}\n", "shard"},
+		{"mode off", "console:\n", "console:\n  mode: off\n", "console.mode is off"},
+	}
+	for _, tt := range tests {
+		s := string(base) + tt.new
+		if tt.old != "" {
+			s = strings.Replace(string(base), tt.old, tt.new, 1)
+		}
+		e.write("conforward.yaml", s)
+		if err := f.Reload(); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: Reload = %v, want %q", tt.name, err, tt.want)
+		}
+	}
+	if _, err := e.ssh(d, "nodes"); err != nil {
+		t.Fatalf("nodes after rejected reloads: %v", err)
+	}
+
+	// Alice loses console access. A listen change needs a restart.
+	s := strings.Replace(string(base), "users: [alice], access: rw", "users: [bob], access: rw", 1)
+	e.write("conforward.yaml", strings.Replace(s, "127.0.0.1:0", "127.0.0.1:1", 1))
+	if err := f.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(e.logs.String(), "setting=console") {
+		t.Error("no restart warning for console")
+	}
+	if out, err := e.ssh(d, "tail -n 1 node1"); err == nil {
+		t.Errorf("tail after revoke = %q", out)
+	}
+}
+
+// TestFrontendFirst starts the frontend before the collector. Consoles
+// appear once the collector listens on the feed socket.
+func TestFrontendFirst(t *testing.T) {
+	e := newEnv(t, "node1", "127.81.12.1")
+	e.inventory(map[string]string{"node1": "ssh"})
+	e.config("node1", "")
+	f := e.startFront()
+	d, err := New(Options{ConfigPath: filepath.Join(e.dir, "conforward.yaml"), Logger: e.logger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &running{Daemon: d, cancel: cancel, done: make(chan error, 1), front: f}
+	go func() { r.done <- d.Run(ctx) }()
+	defer r.stop()
+	e.waitUp(r, "node1")
+
+	g, err := NewFrontend(Options{ConfigPath: filepath.Join(e.dir, "conforward.yaml")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Close()
 }

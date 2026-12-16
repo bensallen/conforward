@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -64,6 +65,10 @@ func (c *Config) validate() error {
 		if k.SASL != nil {
 			errs.add(c.checkSASL(k.SASL))
 		}
+	}
+
+	if !filepath.IsAbs(c.Feed.Socket) || len(c.Feed.Socket) > maxSocketPath {
+		errs.addf("feed.socket %q: want an absolute path of at most %d bytes", c.Feed.Socket, maxSocketPath)
 	}
 
 	cs := c.Console
@@ -177,29 +182,47 @@ func (c *Config) validateNode(n *Node) error {
 	return errors.Join(errs...)
 }
 
-// RestartRequired lists settings that differ between old and new but only
-// take effect on restart. A reload applies everything else.
-func RestartRequired(old, new *Config) []string {
-	var out []string
-	check := func(name string, a, b any) {
-		if !reflect.DeepEqual(a, b) {
-			out = append(out, name)
-		}
+// maxSocketPath is the longest Unix socket path Linux accepts.
+const maxSocketPath = 107
+
+type changes []string
+
+func (c *changes) check(name string, a, b any) {
+	if !reflect.DeepEqual(a, b) {
+		*c = append(*c, name)
 	}
-	check("instance", old.Instance, new.Instance)
-	check("shard", old.Shard, new.Shard)
+}
+
+// RestartRequired lists collector settings that differ between old and
+// new but only take effect on restart. A reload applies everything else.
+func RestartRequired(old, new *Config) []string {
+	var out changes
+	out.check("instance", old.Instance, new.Instance)
+	out.check("shard", old.Shard, new.Shard)
 	of, nf := old.Sinks.File, new.Sinks.File
 	of.Path, nf.Path = "", ""
-	check("sinks.file", of, nf)
-	check("sinks.kafka", old.Sinks.Kafka, new.Sinks.Kafka)
-	// The policy carries the mode, so ro and rw apply live. Scrollback
-	// applies to consoles added later.
+	out.check("sinks.file", of, nf)
+	out.check("sinks.kafka", old.Sinks.Kafka, new.Sinks.Kafka)
+	out.check("feed", old.Feed, new.Feed)
+	// The feed runs unless console.mode is off.
+	out.check("console.mode", old.Console.Mode == "off", new.Console.Mode == "off")
+	out.check("metrics", old.Metrics, new.Metrics)
+	return out
+}
+
+// FrontendRestartRequired lists frontend settings that differ between
+// old and new but only take effect on restart. A reload applies the
+// policy, the admin lists, and changes between ro and rw.
+func FrontendRestartRequired(old, new *Config) []string {
+	var out changes
+	out.check("instance", old.Instance, new.Instance)
+	out.check("shard", old.Shard, new.Shard)
+	out.check("feed", old.Feed, new.Feed)
 	oc, nc := old.Console, new.Console
-	oc.Policy, nc.Policy, oc.Scrollback, nc.Scrollback = nil, nil, 0, 0
+	oc.Policy, nc.Policy = nil, nil
 	if oc.Mode != "off" && nc.Mode != "off" {
 		oc.Mode, nc.Mode = "", ""
 	}
-	check("console", oc, nc)
-	check("metrics", old.Metrics, new.Metrics)
+	out.check("console", oc, nc)
 	return out
 }

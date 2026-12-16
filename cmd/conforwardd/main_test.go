@@ -51,6 +51,9 @@ func TestRunFlags(t *testing.T) {
 		{"log level", []string{"-c", cfg, "--log-level", "loud"}, "", "--log-level"},
 		{"log format", []string{"-c", cfg, "--log-format", "xml"}, "", "--log-format"},
 		{"config", []string{"-c", filepath.Join(t.TempDir(), "nope")}, "", "nope"},
+		{"frontend check", []string{"frontend", "-c", cfg, "--check"}, ": ok, 1 consoles", ""},
+		{"frontend args", []string{"frontend", "extra"}, "", "unexpected arguments"},
+		{"frontend mode off", []string{"frontend", "-c", cfg}, "", "console.mode is off"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -95,6 +98,36 @@ func TestRunSignals(t *testing.T) {
 				t.Fatal("run did not stop on SIGTERM")
 			}
 		})
+	}
+}
+
+// TestRunFrontend runs the frontend without a collector, reloads it on
+// SIGHUP, and stops it on SIGTERM.
+func TestRunFrontend(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "authorized_keys"), nil, 0o600)
+	console := "feed: {socket: " + filepath.Join(dir, "feed.sock") + "}\nconsole: {listen: '127.0.0.1:0', host_key: " +
+		filepath.Join(dir, "host_key") + ", authorized_keys_file: " + filepath.Join(dir, "authorized_keys") + "}\n"
+	cfg := writeConfig(t, "")
+	b, _ := os.ReadFile(cfg)
+	on := strings.Replace(string(b), "console: {mode: off}\n", console, 1)
+	os.WriteFile(cfg, []byte(on), 0o600)
+	var errb syncBuf
+	done := make(chan error, 1)
+	go func() {
+		done <- run(context.Background(), []string{"frontend", "-c", cfg, "--log-format", "text"}, &bytes.Buffer{}, &errb)
+	}()
+	waitLog(t, &errb, "frontend starting", done)
+	syscall.Kill(os.Getpid(), syscall.SIGHUP)
+	waitLog(t, &errb, "config reloaded", done)
+	syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not stop on SIGTERM")
 	}
 }
 

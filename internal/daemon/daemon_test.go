@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -131,6 +132,7 @@ defaults:
   ssh: {port: 2200, host_key_check: tofu, tofu_file: %s}
   ipmi: {port: 6230}
   websocket: {port: 8443, tls: {insecure_skip_verify: true}}
+feed: {socket: %s}
 console:
   listen: 127.0.0.1:0
   host_key: %s
@@ -139,16 +141,25 @@ console:
   policy:
     - {nodes: '*', users: [alice], access: rw}
 admin: {users: [alice]}
-%s`, collect, filepath.Join(e.dir, "tofu"), filepath.Join(e.dir, "host_key"), filepath.Join(e.dir, "authorized_keys"), extra))
+%s`, collect, filepath.Join(e.dir, "tofu"), filepath.Join(e.dir, "feed.sock"), filepath.Join(e.dir, "host_key"), filepath.Join(e.dir, "authorized_keys"), extra))
 }
 
 func (e *env) logger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
-// running is a Daemon whose Run is in progress.
+// running is a Daemon whose Run is in progress, with a Frontend whose
+// Run is in progress unless console.mode is off.
 type running struct {
 	*Daemon
+	cancel context.CancelFunc
+	done   chan error
+	front  *runningFront
+}
+
+// runningFront is a Frontend whose Run is in progress.
+type runningFront struct {
+	*Frontend
 	cancel context.CancelFunc
 	done   chan error
 }
@@ -162,23 +173,56 @@ func (e *env) start() *running {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &running{Daemon: d, cancel: cancel, done: make(chan error, 1)}
 	go func() { r.done <- d.Run(ctx) }()
+	if d.feed != nil {
+		r.front = e.startFront()
+	}
 	e.t.Cleanup(func() { r.stop() })
 	return r
 }
 
+func (e *env) startFront() *runningFront {
+	e.t.Helper()
+	f, err := NewFrontend(Options{ConfigPath: filepath.Join(e.dir, "conforward.yaml"), Version: "test", Logger: e.logger()})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &runningFront{Frontend: f, cancel: cancel, done: make(chan error, 1)}
+	go func() { r.done <- f.Run(ctx) }()
+	e.t.Cleanup(func() { r.stop() })
+	return r
+}
+
+// Addr returns the frontend's SSH address.
+func (r *running) Addr() net.Addr { return r.front.Addr() }
+
 func (r *running) stop() error {
+	if r.front != nil {
+		if err := r.front.stop(); err != nil {
+			return err
+		}
+	}
 	r.cancel()
+	return wait(r.done, "daemon")
+}
+
+func (r *runningFront) stop() error {
+	r.cancel()
+	return wait(r.done, "frontend")
+}
+
+func wait(done chan error, what string) error {
 	select {
-	case err := <-r.done:
-		r.done <- err
+	case err := <-done:
+		done <- err
 		return err
 	case <-time.After(15 * time.Second):
-		panic("daemon did not stop")
+		panic(what + " did not stop")
 	}
 }
 
 // ssh runs a frontend command and returns its stdout.
-func (e *env) ssh(d *Daemon, cmd string) (string, error) {
+func (e *env) ssh(d *running, cmd string) (string, error) {
 	e.t.Helper()
 	c, err := ssh.Dial("tcp", d.Addr().String(), &ssh.ClientConfig{
 		User:            e.user,
@@ -204,7 +248,7 @@ func (e *env) ssh(d *Daemon, cmd string) (string, error) {
 	return out.String(), nil
 }
 
-func (e *env) nodes(d *Daemon) map[string]wire.NodeStatus {
+func (e *env) nodes(d *running) map[string]wire.NodeStatus {
 	e.t.Helper()
 	out, err := e.ssh(d, "nodes")
 	if err != nil {
@@ -223,7 +267,7 @@ func (e *env) nodes(d *Daemon) map[string]wire.NodeStatus {
 	}
 }
 
-func (e *env) waitUp(d *Daemon, names ...string) {
+func (e *env) waitUp(d *running, names ...string) {
 	e.t.Helper()
 	waitFor(e.t, fmt.Sprint(names, " up"), func() bool {
 		ns := e.nodes(d)
@@ -274,13 +318,13 @@ func TestRunAllProtocols(t *testing.T) {
   kafka: {enabled: true, brokers: [%s], linger: 10ms}
 `, logs, kc.ListenAddrs()[0]))
 	d := e.start()
-	e.waitUp(d.Daemon, "node1", "node2", "node3")
+	e.waitUp(d, "node1", "node2", "node3")
 
-	out, err := e.ssh(d.Daemon, "status")
+	out, err := e.ssh(d, "status")
 	if err != nil || !strings.Contains(out, `"instance":"cf-test"`) || !strings.Contains(out, `"consoles":3`) || !strings.Contains(out, `"version":"test"`) {
 		t.Fatalf("status = %s, %v", out, err)
 	}
-	if out, err := e.ssh(d.Daemon, "tail -n 1 node[1-3]"); err != nil || strings.Count(out, "seq=") != 3 {
+	if out, err := e.ssh(d, "tail -n 1 node[1-3]"); err != nil || strings.Count(out, "seq=") != 3 {
 		t.Fatalf("tail = %q, %v", out, err)
 	}
 

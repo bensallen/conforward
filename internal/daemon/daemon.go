@@ -1,5 +1,7 @@
-// Package daemon runs conforwardd: one supervisor and ring per console,
-// the file and Kafka sinks that read the rings, and the SSH frontend.
+// Package daemon runs the two conforwardd processes. The collector
+// (Daemon) runs one supervisor and ring per console, the file and Kafka
+// sinks that read the rings, and the feed server. The frontend
+// (Frontend) runs the SSH server and mirrors consoles over the feed.
 package daemon
 
 import (
@@ -20,18 +22,17 @@ import (
 	"github.com/bensallen/conforward/pkg/collector"
 	"github.com/bensallen/conforward/pkg/collector/sshcon"
 	"github.com/bensallen/conforward/pkg/config"
-	"github.com/bensallen/conforward/pkg/frontend"
+	"github.com/bensallen/conforward/pkg/feed"
 	"github.com/bensallen/conforward/pkg/ring"
 	"github.com/bensallen/conforward/pkg/sink/file"
 	"github.com/bensallen/conforward/pkg/sink/kafka"
-	"github.com/bensallen/conforward/pkg/sshauth"
 )
 
 // kafkaFlushTimeout bounds how long shutdown waits for Kafka to accept
 // buffered records.
 const kafkaFlushTimeout = 10 * time.Second
 
-// Options configures a Daemon.
+// Options configures a Daemon or a Frontend.
 type Options struct {
 	// ConfigPath is the conforward.yaml path. Reload reads it again.
 	ConfigPath string
@@ -40,7 +41,7 @@ type Options struct {
 	Logger *slog.Logger
 }
 
-// Daemon is a running conforwardd. Create it with New.
+// Daemon is the collector process. Create it with New.
 type Daemon struct {
 	path     string
 	version  string
@@ -52,8 +53,8 @@ type Daemon struct {
 	agent   func() ([]ssh.Signer, error)
 	files   *file.Sink
 	kafka   *kafka.Sink
-	front   *frontend.Server
-	ln      net.Listener
+	feed    *feed.Server
+	ln      net.Listener // feed socket
 
 	// mu guards the fields below. Reload holds it for writing.
 	mu       sync.RWMutex
@@ -63,8 +64,8 @@ type Daemon struct {
 	hostKeys map[string]*sshcon.HostKeys // by TOFU file
 }
 
-// New loads the config and creates the sinks and the frontend listener.
-// It starts no consoles. Run starts them.
+// New loads the config and creates the sinks and the feed listener. It
+// starts no consoles. Run starts them.
 func New(opts Options) (_ *Daemon, err error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
@@ -107,52 +108,16 @@ func New(opts Options) (_ *Daemon, err error) {
 		}
 	}
 	if cfg.Console.Mode != "off" {
-		if err := d.newFrontend(cfg); err != nil {
+		if d.ln, err = listenFeed(cfg.Feed.Socket, cfg.Feed.Group); err != nil {
 			return nil, err
 		}
+		d.feed = feed.NewServer(feed.ServerConfig{Backend: backend{d}, Logger: d.log})
 	}
 	return d, nil
 }
 
-func (d *Daemon) newFrontend(cfg *config.Config) error {
-	cs := cfg.Console
-	key, created, err := sshauth.LoadOrCreateHostKey(cs.HostKey)
-	if err != nil {
-		return fmt.Errorf("console.host_key: %w", err)
-	}
-	if created {
-		d.log.Info("created ssh host key", "path", cs.HostKey, "fingerprint", ssh.FingerprintSHA256(key.PublicKey()))
-	}
-	auth, err := sshauth.New(sshauth.Config{
-		TrustedUserCAKeys:     cs.TrustedUserCAKeys,
-		AuthorizedKeysFile:    cs.AuthorizedKeysFile,
-		AuthorizedKeysCommand: cs.AuthorizedKeysCommand,
-		Logger:                d.log,
-	})
-	if err != nil {
-		return err
-	}
-	d.front, err = frontend.New(frontend.Config{
-		HostKey:            key,
-		Auth:               auth.Authenticate,
-		Backend:            backend{d},
-		Policy:             cfg.Policy(),
-		RWExclusive:        cs.RWExclusive,
-		MaxChannelsPerConn: cs.MaxChannelsPerConn,
-		MaxChannelsPerUser: cs.MaxChannelsPerUser,
-		Logger:             d.log,
-	})
-	if err != nil {
-		return err
-	}
-	if d.ln, err = net.Listen("tcp", cs.Listen); err != nil {
-		return fmt.Errorf("console.listen: %w", err)
-	}
-	return nil
-}
-
-// Addr returns the frontend listen address, or nil with console.mode off.
-func (d *Daemon) Addr() net.Addr {
+// FeedAddr returns the feed socket address, or nil with console.mode off.
+func (d *Daemon) FeedAddr() net.Addr {
 	if d.ln == nil {
 		return nil
 	}
@@ -173,9 +138,9 @@ func (d *Daemon) closeSinks() {
 	}
 }
 
-// Run starts every console, the sinks and the frontend, and serves until
-// ctx is done or the frontend listener fails. It then stops the consoles,
-// writes their remaining output, and returns. Call Run once.
+// Run starts every console, the sinks and the feed, and serves until ctx
+// is done or the feed listener fails. It then stops the consoles, writes
+// their remaining output, and returns. Call Run once.
 func (d *Daemon) Run(ctx context.Context) error {
 	d.log.Info("starting", "version", d.version, "instance", d.instance, "group_lookup", GroupLookup)
 	sinksDone := make(chan struct{})
@@ -200,14 +165,14 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.log.Info("consoles started", "count", n)
 
 	var err error
-	if d.front != nil {
+	if d.feed != nil {
 		serveCtx, stopServe := context.WithCancel(ctx)
 		served := make(chan error, 1)
-		go func() { served <- d.front.Serve(serveCtx, d.ln) }()
+		go func() { served <- d.feed.Serve(serveCtx, d.ln) }()
 		select {
 		case <-ctx.Done():
 		case err = <-served:
-			err = fmt.Errorf("console.listen: %w", err)
+			err = fmt.Errorf("feed.socket: %w", err)
 		}
 		stopServe()
 		if ctx.Err() != nil {
@@ -253,10 +218,6 @@ func (d *Daemon) Reload() error {
 		d.log.Warn("reload ignores a setting that needs a restart", "setting", s)
 	}
 
-	if d.front != nil {
-		// Runs after d.mu is released.
-		defer d.front.SetPolicy(nc.Policy())
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.runCtx == nil {

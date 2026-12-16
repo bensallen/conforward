@@ -1,0 +1,53 @@
+[Unit]
+Description=conforward console collector
+Documentation=https://github.com/bensallen/conforward
+Wants=network-online.target
+After=network-online.target
+# A reload of the collector also reloads the frontend.
+PropagatesReloadTo=conforwardd-frontend.service
+
+[Service]
+Type=exec
+User=conforward
+Group=conforward
+ExecStart=/usr/bin/conforwardd --config /etc/conforward/conforward.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+StateDirectory=conforward
+StateDirectoryMode=0750
+LogsDirectory=conforward
+LogsDirectoryMode=0750
+# tmpfiles.d creates /run/conforward for the feed socket.
+ReadWritePaths=/run/conforward
+LimitNOFILE=1048576
+# Collectors and sinks take CPU before the frontend.
+CPUWeight=1000
+# Secrets: create with systemd-creds encrypt, then refer to them in the
+# config as {credential: NAME}.
+#LoadCredentialEncrypted=ipmi:/etc/conforward/credstore/ipmi.cred
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

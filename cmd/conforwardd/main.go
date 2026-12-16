@@ -1,5 +1,6 @@
 // Command conforwardd collects BMC serial consoles and forwards them to
-// files, Kafka, and attached users.
+// files, Kafka, and the frontend. "conforwardd frontend" runs the
+// frontend, which serves the consoles to SSH users.
 package main
 
 import (
@@ -22,6 +23,7 @@ import (
 var version = "dev"
 
 type options struct {
+	frontend  bool
 	config    string
 	check     bool
 	version   bool
@@ -31,7 +33,11 @@ type options struct {
 
 func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	o := &options{}
-	fs := pflag.NewFlagSet("conforwardd", pflag.ContinueOnError)
+	name := "conforwardd"
+	if len(args) > 0 && args[0] == "frontend" {
+		o.frontend, name, args = true, "conforwardd frontend", args[1:]
+	}
+	fs := pflag.NewFlagSet(name, pflag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVarP(&o.config, "config", "c", "/etc/conforward/conforward.yaml", "config file")
 	fs.BoolVar(&o.check, "check", false, "validate the config and inventory, then exit")
@@ -60,6 +66,12 @@ func newLogger(o *options, w io.Writer) (*slog.Logger, error) {
 		return slog.New(slog.NewTextHandler(w, ho)), nil
 	}
 	return nil, fmt.Errorf("--log-format %q: want json or text", o.logFormat)
+}
+
+// process is a Daemon or a Frontend.
+type process interface {
+	Run(ctx context.Context) error
+	Reload() error
 }
 
 func main() {
@@ -92,7 +104,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	d, err := daemon.New(daemon.Options{ConfigPath: o.config, Version: version, Logger: log})
+	opts := daemon.Options{ConfigPath: o.config, Version: version, Logger: log}
+	var d process
+	if o.frontend {
+		d, err = daemon.NewFrontend(opts)
+	} else {
+		d, err = daemon.New(opts)
+	}
 	if err != nil {
 		return err
 	}

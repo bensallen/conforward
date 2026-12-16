@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -61,9 +62,9 @@ node3:
 	b, _ := os.ReadFile(e.config("node[1-3]", ""))
 	e.write("conforward.yaml", strings.Replace(string(b), ", tls: {insecure_skip_verify: true}", "", 1))
 	d := e.start()
-	e.waitUp(d.Daemon, "node1", "node2")
+	e.waitUp(d, "node1", "node2")
 	waitFor(t, "node3 key error", func() bool {
-		return strings.Contains(e.nodes(d.Daemon)["node3"].LastError, "nope")
+		return strings.Contains(e.nodes(d)["node3"].LastError, "nope")
 	})
 }
 
@@ -109,7 +110,7 @@ node2:
 `)
 	e.config("node[1-2]", "")
 	d := e.start()
-	e.waitUp(d.Daemon, "node1", "node2")
+	e.waitUp(d, "node1", "node2")
 }
 
 func TestDialerErrors(t *testing.T) {
@@ -250,27 +251,43 @@ func TestNewErrors(t *testing.T) {
 	}
 	defer busy.Close()
 	os.Mkdir(filepath.Join(e.dir, "ro"), 0o500)
+	feedBusy, err := net.Listen("unix", filepath.Join(e.dir, "busy.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer feedBusy.Close()
 	tests := []struct {
-		name string
-		edit func(string) string
-		want string
+		name  string
+		front bool
+		edit  func(string) string
+		want  string
 	}{
-		{"config", func(s string) string { return s + "bogus: 1\n" }, "bogus"},
-		{"file sink", func(s string) string {
+		{"config", false, func(s string) string { return s + "bogus: 1\n" }, "bogus"},
+		{"file sink", false, func(s string) string {
 			return s + "sinks:\n  file: {enabled: true, compress: lz4}\n"
 		}, "compress"},
-		{"kafka secret", func(s string) string {
+		{"kafka secret", false, func(s string) string {
 			return s + "sinks:\n  kafka: {enabled: true, brokers: ['k:1'], sasl: {mechanism: PLAIN, username: u, password: {env: CONFORWARD_TEST_UNSET}}}\n"
 		}, "CONFORWARD_TEST_UNSET"},
-		{"host key", func(s string) string {
-			// Both sinks are open when the frontend fails, so New closes them.
+		{"feed busy", false, func(s string) string {
+			// Both sinks are open when the feed fails, so New closes them.
 			s += "sinks:\n  file: {enabled: true, root: " + filepath.Join(e.dir, "logs") + "}\n  kafka: {enabled: true, brokers: ['127.0.0.1:1']}\n"
+			return strings.Replace(s, filepath.Join(e.dir, "feed.sock"), filepath.Join(e.dir, "busy.sock"), 1)
+		}, "another process"},
+		{"feed dir", false, func(s string) string {
+			return strings.Replace(s, filepath.Join(e.dir, "feed.sock"), filepath.Join(e.dir, "nodir", "feed.sock"), 1)
+		}, "feed.socket"},
+		{"feed group", false, func(s string) string {
+			return strings.Replace(s, "feed: {", "feed: {group: conforward-test-nogroup, ", 1)
+		}, "feed.group"},
+		{"front config", true, func(s string) string { return s + "bogus: 1\n" }, "bogus"},
+		{"host key", true, func(s string) string {
 			return strings.Replace(s, filepath.Join(e.dir, "host_key"), filepath.Join(e.dir, "ro", "host_key"), 1)
 		}, "console.host_key"},
-		{"auth", func(s string) string {
+		{"auth", true, func(s string) string {
 			return strings.Replace(s, "  authorized_keys_file: "+filepath.Join(e.dir, "authorized_keys")+"\n", "  authorized_keys_command: relative\n", 1)
 		}, "absolute"},
-		{"listen", func(s string) string {
+		{"listen", true, func(s string) string {
 			return strings.Replace(s, "127.0.0.1:0", busy.Addr().String(), 1)
 		}, "console.listen"},
 	}
@@ -282,10 +299,20 @@ func TestNewErrors(t *testing.T) {
 				base = string(b)
 			}
 			e.write("conforward.yaml", tt.edit(base))
-			d, err := New(Options{ConfigPath: filepath.Join(e.dir, "conforward.yaml")})
-			if err == nil {
-				d.closeSinks()
-				t.Fatal("New succeeded")
+			opts := Options{ConfigPath: filepath.Join(e.dir, "conforward.yaml")}
+			var err error
+			if tt.front {
+				var f *Frontend
+				if f, err = NewFrontend(opts); err == nil {
+					f.Close()
+					t.Fatal("NewFrontend succeeded")
+				}
+			} else {
+				var d *Daemon
+				if d, err = New(opts); err == nil {
+					d.closeSinks()
+					t.Fatal("New succeeded")
+				}
 			}
 			if !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %v, want %q", err, tt.want)
@@ -302,11 +329,14 @@ func TestModeOff(t *testing.T) {
 	b, _ := os.ReadFile(e.config("node1", "sinks:\n  file: {enabled: true, root: "+filepath.Join(e.dir, "logs")+"}\n"))
 	e.write("conforward.yaml", strings.Replace(string(b), "console:\n", "console:\n  mode: off\n", 1))
 	d := e.start()
-	if d.Addr() != nil {
-		t.Fatal("frontend listens with console.mode off")
+	if d.FeedAddr() != nil || d.front != nil || d.Daemon.feed != nil {
+		t.Fatal("feed listens with console.mode off")
+	}
+	if _, err := NewFrontend(Options{ConfigPath: filepath.Join(e.dir, "conforward.yaml")}); err == nil || !strings.Contains(err.Error(), "console.mode is off") {
+		t.Errorf("NewFrontend with console.mode off = %v", err)
 	}
 	waitFor(t, "node1 up", func() bool {
-		c := (backend{d.Daemon}).Locate("node1").Console
+		c := (backend{d.Daemon}).Console("node1")
 		return c != nil && c.Status().BytesIn > 0
 	})
 	if err := d.stop(); err != nil {
@@ -324,24 +354,35 @@ func TestFilePathError(t *testing.T) {
 	e.inventory(map[string]string{"node1": "ssh"})
 	e.config("node1", "sinks:\n  file: {enabled: true, root: "+filepath.Join(e.dir, "logs")+", path: '../{{ name }}'}\n")
 	d := e.start()
-	e.waitUp(d.Daemon, "node1")
+	e.waitUp(d, "node1")
 	if !strings.Contains(e.logs.String(), "must stay under the root") {
 		t.Error("no file sink error logged")
 	}
 }
 
-// TestServeFails ends Run when the frontend listener fails.
+// TestServeFails ends Run when the feed listener or the frontend
+// listener fails.
 func TestServeFails(t *testing.T) {
 	e := newEnv(t, "node1", "127.81.8.1", func(c *fleet.Config) { c.Protocols = []fleet.Protocol{fleet.SSH} })
 	e.inventory(map[string]string{"node1": "ssh"})
 	e.config("node1", "")
 	d := e.start()
-	e.waitUp(d.Daemon, "node1")
+	e.waitUp(d, "node1")
+	d.front.ln.Close()
+	select {
+	case err := <-d.front.done:
+		d.front.done <- err
+		if err == nil || !strings.Contains(err.Error(), "console.listen") {
+			t.Errorf("frontend Run = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("frontend Run did not end after the listener closed")
+	}
 	d.ln.Close()
 	select {
 	case err := <-d.done:
 		d.done <- err
-		if err == nil || !strings.Contains(err.Error(), "console.listen") {
+		if err == nil || !strings.Contains(err.Error(), "feed.socket") {
 			t.Errorf("Run = %v", err)
 		}
 	case <-time.After(10 * time.Second):
@@ -371,11 +412,11 @@ func TestShard(t *testing.T) {
 	if remote == "" || len(cfg.Nodes()) == 0 {
 		t.Fatalf("shard split: local %d, remote %q", len(cfg.Nodes()), remote)
 	}
-	out, err := e.ssh(d.Daemon, "status")
+	out, err := e.ssh(d, "status")
 	if err != nil || !strings.Contains(out, `"fingerprint":"`+cfg.ShardMap().Fingerprint()+`"`) {
 		t.Errorf("status = %s, %v", out, err)
 	}
-	out, err = e.ssh(d.Daemon, "nodes "+remote)
+	out, err = e.ssh(d, "nodes "+remote)
 	var rs wire.NodeStatus
 	if err != nil || json.Unmarshal([]byte(out), &rs) != nil {
 		t.Fatalf("nodes %s = %s, %v", remote, out, err)
@@ -384,14 +425,68 @@ func TestShard(t *testing.T) {
 	if ns[remote].Owner != "b:1" || ns[remote].State != wire.StateRemote {
 		t.Errorf("nodes %s = %+v", remote, ns[remote])
 	}
-	if _, err := e.ssh(d.Daemon, "attach "+remote); err == nil || !strings.Contains(err.Error(), "b:1") {
+	if _, err := e.ssh(d, "attach "+remote); err == nil || !strings.Contains(err.Error(), "b:1") {
 		t.Errorf("attach %s = %v, want a redirect to b:1", remote, err)
 	}
 	// Expand is capped, and accepts the whole inventory.
-	if names, err := (backend{d.Daemon}).Expand("node[1-8]"); err != nil || len(names) != 8 {
+	m := mirrors{d.front.Frontend}
+	if names, err := m.Expand("node[1-8]"); err != nil || len(names) != 8 {
 		t.Errorf("Expand = %v, %v", names, err)
 	}
-	if _, err := (backend{d.Daemon}).Expand("x[1-100000]"); err == nil {
+	if _, err := m.Expand("x[1-100000]"); err == nil {
 		t.Error("Expand accepted 100000 names")
+	}
+}
+
+func TestListenFeed(t *testing.T) {
+	dir := t.TempDir()
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := user.LookupGroupId(me.Gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "stale.sock"), nil, 0o600)
+	os.MkdirAll(filepath.Join(dir, "full.sock", "x"), 0o700)
+	tests := []struct {
+		name, path, group, want string
+	}{
+		{"own group", "a.sock", own.Name, ""},
+		{"stale", "stale.sock", "", ""},
+		{"not a socket", "full.sock", "", "feed.socket"},
+		{"no group", "b.sock", "conforward-test-nogroup", "feed.group"},
+		{"bad gid", "c.sock", "badgid", "gid"},
+	}
+	if os.Getuid() != 0 {
+		tests = append(tests, struct{ name, path, group, want string }{"foreign group", "d.sock", "root", "feed.socket"})
+	}
+	lookupGroup = func(name string) (*user.Group, error) {
+		if name == "badgid" {
+			return &user.Group{Gid: "x", Name: name}, nil
+		}
+		return user.LookupGroup(name)
+	}
+	defer func() { lookupGroup = user.LookupGroup }()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := filepath.Join(dir, tt.path)
+			ln, err := listenFeed(p, tt.group)
+			if tt.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("err = %v, want %q", err, tt.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			fi, err := os.Stat(p)
+			if err != nil || fi.Mode().Perm() != 0o660 {
+				t.Errorf("mode = %v, %v", fi.Mode(), err)
+			}
+		})
 	}
 }

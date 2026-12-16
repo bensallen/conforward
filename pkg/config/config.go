@@ -36,6 +36,7 @@ type Config struct {
 	Defaults  Settings         `yaml:"defaults"`
 	BMCLimits map[string]Limit `yaml:"bmc_limits"`
 	Sinks     Sinks            `yaml:"sinks"`
+	Feed      Feed             `yaml:"feed"`
 	Console   Console          `yaml:"console"`
 	Admin     Admin            `yaml:"admin"`
 	Metrics   Metrics          `yaml:"metrics"`
@@ -174,6 +175,17 @@ type SASL struct {
 	} `yaml:"gssapi"`
 }
 
+// Feed connects the collector to the frontend.
+type Feed struct {
+	// Socket is the Unix socket path. The collector listens on it and
+	// the frontend connects to it.
+	Socket string `yaml:"socket"`
+	// Group is the socket's group. The collector user must be a member.
+	// Empty keeps the group the socket gets at creation: the directory's
+	// group if the directory is setgid, else the collector's primary group.
+	Group string `yaml:"group"`
+}
+
 // Console configures the interactive SSH frontend.
 type Console struct {
 	Mode                  string       `yaml:"mode"`
@@ -308,10 +320,12 @@ func (c *Config) applyDefaults() {
 		setDefault(&k.SASL.GSSAPI.ServiceName, "kafka")
 	}
 
+	setDefault(&c.Feed.Socket, "/run/conforward/feed.sock")
+
 	cs := &c.Console
 	setDefault(&cs.Mode, "rw")
 	setDefault(&cs.Listen, ":2222")
-	setDefault(&cs.HostKey, "/var/lib/conforward/ssh_host_ed25519_key")
+	setDefault(&cs.HostKey, "/var/lib/conforward-frontend/ssh_host_ed25519_key")
 	setDefault(&cs.Scrollback, 64<<10)
 	setDefault(&cs.MaxChannelsPerConn, 64)
 	setDefault(&cs.MaxChannelsPerUser, 256)

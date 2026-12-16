@@ -5,29 +5,12 @@ import (
 	"net"
 	"strconv"
 
-	"github.com/bensallen/nodeset"
-
 	"github.com/bensallen/conforward/pkg/collector/sshcon"
-	"github.com/bensallen/conforward/pkg/frontend"
+	"github.com/bensallen/conforward/pkg/feed"
 )
 
-// minExpandLimit is the smallest cap on names in one user expression.
-// The cap is the inventory size when that is larger, so a user can name
-// every node.
-const minExpandLimit = 1 << 16
-
-// backend is the Daemon's frontend.Backend.
+// backend is the Daemon's feed.Backend.
 type backend struct{ d *Daemon }
-
-func (b backend) Expand(expr string) ([]string, error) {
-	cfg := b.d.cfg.Load()
-	p := nodeset.Parser{Groups: cfg.Inv().Group, Limit: max(cfg.InventorySize(), minExpandLimit)}
-	set, err := p.Parse(expr)
-	if err != nil {
-		return nil, err
-	}
-	return set.Nodes(), nil
-}
 
 func (b backend) Names() []string {
 	b.d.mu.RLock()
@@ -35,14 +18,13 @@ func (b backend) Names() []string {
 	return b.d.names
 }
 
-func (b backend) Locate(node string) frontend.Location {
+func (b backend) Console(node string) feed.Console {
 	b.d.mu.RLock()
-	c, ok := b.d.consoles[node]
-	b.d.mu.RUnlock()
-	if ok {
-		return frontend.Location{Console: c}
+	defer b.d.mu.RUnlock()
+	if c, ok := b.d.consoles[node]; ok {
+		return c
 	}
-	return frontend.Location{Owner: b.d.cfg.Load().Owner(node)}
+	return nil
 }
 
 // errNoTOFU is returned by Rekey for a console without learned host keys.
@@ -70,16 +52,7 @@ func (b backend) Rekey(node string) error {
 	return nil
 }
 
-func (b backend) Info() frontend.Info {
-	cfg := b.d.cfg.Load()
-	info := frontend.Info{Instance: b.d.instance, Version: b.d.version}
-	if m := cfg.ShardMap(); m != nil {
-		info.Fingerprint = m.Fingerprint()
-	}
-	return info
-}
-
 var (
-	_ frontend.Backend = backend{}
-	_ frontend.Console = (*console)(nil)
+	_ feed.Backend = backend{}
+	_ feed.Console = (*console)(nil)
 )

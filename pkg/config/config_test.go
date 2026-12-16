@@ -191,6 +191,8 @@ func TestParseErrors(t *testing.T) {
 		{"sasl gssapi", "sinks: {kafka: {enabled: true, brokers: [k], sasl: {mechanism: GSSAPI}}}", "gssapi.realm"},
 		{"sasl mech", "sinks: {kafka: {enabled: true, brokers: [k], sasl: {mechanism: NTLM}}}", "sasl.mechanism"},
 		{"console mode", "console: {mode: maybe, trusted_user_ca_keys: /ca}", "console.mode"},
+		{"feed relative", "feed: {socket: feed.sock}", "feed.socket"},
+		{"feed long", "feed: {socket: /" + strings.Repeat("x", 107) + "}", "feed.socket"},
 		{"policy access", "console: {mode: rw, authorized_keys_file: /a, policy: [{nodes: '*', users: [a], access: admin}]}", "access"},
 		{"policy who", "console: {mode: rw, authorized_keys_file: /a, policy: [{nodes: '*', access: ro}]}", "needs users or groups"},
 		{"policy nodes", "console: {mode: rw, authorized_keys_file: /a, policy: [{nodes: 'n[1-', users: [a], access: ro}]}", "policy[0]"},
@@ -320,10 +322,14 @@ func TestRestartRequired(t *testing.T) {
 	changed.Shard.Self = "cf2.example:2222"
 	changed.Console.Policy = nil
 	changed.Console.Scrollback = 1 << 20
-	got := RestartRequired(old, changed)
-	want := []string{"shard", "sinks.kafka", "console"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
+	if got, want := RestartRequired(old, changed), []string{"shard", "sinks.kafka"}; !slices.Equal(got, want) {
+		t.Fatalf("collector: got %v, want %v", got, want)
+	}
+	if got, want := FrontendRestartRequired(old, changed), []string{"shard", "console"}; !slices.Equal(got, want) {
+		t.Fatalf("frontend: got %v, want %v", got, want)
+	}
+	if got := FrontendRestartRequired(old, same); len(got) != 0 {
+		t.Fatalf("frontend, same config: %v", got)
 	}
 	for _, tt := range []struct {
 		name   string
@@ -333,12 +339,31 @@ func TestRestartRequired(t *testing.T) {
 		{"file path", func(c *Config) { c.Sinks.File.Path = "{{ name }}.log" }, nil},
 		{"file retention", func(c *Config) { c.Sinks.File.Retention.MaxFiles = 7 }, []string{"sinks.file"}},
 		{"ro", func(c *Config) { c.Console.Mode = "ro" }, nil},
-		{"off", func(c *Config) { c.Console.Mode = "off" }, []string{"console"}},
+		{"off", func(c *Config) { c.Console.Mode = "off" }, []string{"console.mode"}},
+		{"feed", func(c *Config) { c.Feed.Socket = "/run/x.sock" }, []string{"feed"}},
+		{"listen", func(c *Config) { c.Console.Listen = ":1" }, nil},
 	} {
 		changed, _ = Load("testdata/example.yaml")
 		tt.change(changed)
 		if got := RestartRequired(old, changed); !slices.Equal(got, tt.want) {
 			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(c *Config)
+		want   []string
+	}{
+		{"ro", func(c *Config) { c.Console.Mode = "ro" }, nil},
+		{"off", func(c *Config) { c.Console.Mode = "off" }, []string{"console"}},
+		{"policy", func(c *Config) { c.Console.Policy = nil }, nil},
+		{"feed", func(c *Config) { c.Feed.Socket = "/run/x.sock" }, []string{"feed"}},
+		{"kafka", func(c *Config) { c.Sinks.Kafka.Brokers = nil }, nil},
+	} {
+		changed, _ = Load("testdata/example.yaml")
+		tt.change(changed)
+		if got := FrontendRestartRequired(old, changed); !slices.Equal(got, tt.want) {
+			t.Errorf("frontend %s: got %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }

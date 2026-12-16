@@ -6,10 +6,12 @@ Status: the design is agreed. Implementation is in progress.
   `pkg/config` (on `github.com/bensallen/node_inventory`), `pkg/collector`
   with the `sshcon`, `ipmisol` and `wscon` collectors, `pkg/ring`,
   `pkg/sink/file`, `pkg/sink/kafka`, `pkg/authz`, `pkg/shard`,
-  `pkg/sshauth`, `pkg/frontend`, `pkg/wire`, `pkg/client`, and
-  `cmd/conforwardd` with `internal/daemon`.
+  `pkg/sshauth`, `pkg/frontend`, `pkg/feed`, `pkg/wire`, `pkg/client`,
+  `cmd/conforwardd` with `internal/daemon` (collector and frontend
+  processes), and the systemd, sysusers.d and tmpfiles.d files in
+  `packaging/`.
 - Not implemented: `cmd/conforward`, the Kafka log reader, metrics, audit
-  and packaging.
+  and RPM builds.
 
 Decisions and open questions are at the end.
 
@@ -34,16 +36,20 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
 ## Components
 
 ```
-                 +------------------- conforwardd -------------------+
+                 +------------- conforwardd (collector) -------------+
  BMC (SSH)  <--> | collector (per console)  --> ring buffer --+--> file sink
  BMC (IPMI) <--> |   ssh | ipmisol | wscon | (later: tcp)    +--> kafka sink
  BMC (wss)  <--> |                                            |
-                 |                                            +--> live fan-out
-                 |  ssh frontend (x/crypto/ssh server) <-----------+
-                 +----------------------------------------------------+
+                 |                              feed server <-+
+                 +-----------------------------------|---------------+
+                                  /run/conforward/feed.sock
+                 +---------- conforwardd frontend ---|---------------+
+                 |  feed client --> mirror rings (on demand)         |
+                 |  ssh frontend (x/crypto/ssh server), authz        |
+                 +---------------------------------------------------+
                         ^                         ^
              conforward console (RO/RW)      ssh -p 2222 svc node01
-             conforward logs (Kafka search/tail, file read)
+             conforward logs (Kafka search/tail)
 ```
 
 | Package                   | Purpose |
@@ -57,12 +63,13 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
 | `pkg/sink/file`           | Templated paths, rotation, compression, retention |
 | `pkg/sink/kafka`          | franz-go producer |
 | `pkg/frontend`            | Embedded SSH server, authz, session multiplexing |
+| `pkg/feed`                | Collector-to-frontend protocol: server over the rings, client with mirror rings |
 | `pkg/sshauth`             | SSH public key and certificate auth, authorized_keys options, host key |
 | `pkg/wire`                | Frontend commands, channel names, payloads, and replies shared with `pkg/client` |
 | `pkg/authz`               | Policy evaluation (user/group × nodeset → none/ro/rw) |
 | `pkg/client`              | Go client library (SSH transport) |
 | `pkg/shard`               | Node-to-instance assignment (weighted rendezvous hashing) |
-| `cmd/conforwardd`, `internal/daemon` | Daemon: flags and signals; wiring of collectors, rings, sinks and frontend; reload |
+| `cmd/conforwardd`, `internal/daemon` | Collector and frontend processes: flags and signals; wiring of collectors, rings, sinks, feed and frontend; reload |
 | `cmd/conforward`          | User CLI: `console`, `logs`, `status`, `nodes`, and admin commands |
 | `pkg/mock/...`, `cmd/mockbmc` | Mock BMCs |
 
@@ -306,6 +313,43 @@ Moonshot uses the double-bridged form.
   owns, so steady-state reads do not allocate.
 - Most consoles are idle. An idle console costs one blocked read goroutine
   and a small ring.
+
+## Process split
+
+conforwardd runs as two processes, each with its own systemd unit. User
+work (attach, tail, grep, SSH logins) must not slow collection or the
+sinks.
+
+- `conforwardd` (the collector) runs the collectors, the rings, the
+  sinks, and the feed server. It holds the BMC and Kafka producer
+  credentials.
+- `conforwardd frontend` runs the SSH server, authentication, policy, and
+  the user commands. It runs as its own user. It holds no BMC or Kafka
+  producer credentials.
+- The two processes share one `conforward.yaml`. Both load the config and
+  the inventory. The frontend uses the inventory for `@group` expansion
+  and shard owners, and resolves no secret references. A secret that is
+  inline in the inventory (`allow_plaintext_secrets`) is visible to the
+  frontend user. Use file, credential, or env references.
+- They connect over the feed: a Unix socket at `feed.socket` (default
+  `/run/conforward/feed.sock`), mode 0660, group `feed.group` or the
+  directory's setgid group. Later, mTLS over TCP lets frontends run on
+  other hosts (`pkg/feed` already accepts any `net.Conn`).
+- With `console.mode: off`, the collector opens no feed socket and the
+  frontend does not start.
+- The frontend mirrors a console only while a user reads it. A mirror
+  ring is subscribed on first use and dropped after 30s without users.
+  Data frames are hand-written binary; control calls (status, rekey,
+  reconnect) are JSON.
+- The frontend starts without the collector and connects when the socket
+  appears. It redials after a failure and closes all mirrors, because a
+  restarted collector starts its offsets again.
+- cgroups enforce the barrier: `CPUWeight=1000` for the collector and
+  `CPUWeight=100` for the frontend, with optional `CPUQuota=` and
+  `MemoryMax=` on the frontend.
+- Measured (`internal/bench`, 10k consoles, frontend at 4 cores and 4
+  GiB): with 10 users tailing all consoles, the frontend was CPU-bound,
+  and the collector write p99 stayed at 5.6 µs.
 
 ## Scale-out
 
@@ -644,9 +688,10 @@ is `{{ name }}/{{ year }}/{{ month }}/{{ name }}-{{ date }}.log`. Use
 
 ### Reload
 
-`SIGHUP` and `systemctl reload` re-read the config. The daemon validates
+`SIGHUP` and `systemctl reload` re-read the config. Each process validates
 the new config fully first. If it is invalid, the old config stays in
-effect and the daemon logs the error.
+effect and the process logs the error. A reload of `conforwardd.service`
+also reloads `conforwardd-frontend.service` (`PropagatesReloadTo=`).
 
 - Reload re-reads the inventory with `conforward.yaml`. Missing inventory
   files, template errors, or unknown keys fail the reload like any config
@@ -657,18 +702,23 @@ effect and the daemon logs the error.
   - BMC mapping;
   - credentials, re-read on the next connect;
   - `bmc_limits`;
-  - console policy and admin groups: existing sessions are checked again,
-    and sessions that lost access are closed or demoted to RO;
-  - `console.mode` between `ro` and `rw`;
-  - `console.scrollback`, for consoles added after the reload;
+  - console policy and admin groups (frontend): existing sessions are
+    checked again, and sessions that lost access are closed or demoted to
+    RO;
+  - `console.mode` between `ro` and `rw` (frontend);
+  - `console.scrollback`, for consoles added after the reload (collector);
   - file sink paths;
   - the TOFU file, read again.
 - A changed console keeps its ring. Sinks and attached sessions continue
   across the reconnect.
 - A reload that changes `shard` fails. The old config stays in effect.
-- Needs a restart: `instance`, the other `console` settings, the other
-  file sink settings, all Kafka sink settings, and `metrics`. A reload
-  that changes these logs a warning and ignores them.
+- Needs a restart of the collector: `instance`, `feed`, a change to or
+  from `console.mode: off`, the other file sink settings, all Kafka sink
+  settings, and `metrics`.
+- Needs a restart of the frontend: `instance`, `feed`, and the other
+  `console` settings. A frontend reload to `console.mode: off` fails.
+- A reload that changes a restart-only setting logs a warning and ignores
+  it.
 
 ## Interactive console and authorization
 
@@ -720,10 +770,13 @@ session, `~~` passes a `~` to the inner client. Alternatively, use
 - **Policy**:
 
 ```yaml
+feed:
+  socket: /run/conforward/feed.sock   # collector to frontend
+  group: ""           # socket group; empty keeps the directory's setgid group
 console:
   mode: rw            # off | ro | rw  (global ceiling)
   listen: ":2222"
-  host_key: /var/lib/conforward/ssh_host_ed25519_key
+  host_key: /var/lib/conforward-frontend/ssh_host_ed25519_key
   trusted_user_ca_keys: /etc/conforward/user_ca.pub
   scrollback: 64KiB
   rw_exclusive: false # true: only one RW writer at a time, others become RO
@@ -1019,10 +1072,21 @@ metrics:
   `.suse16`).
 - A hand-written `.spec` (vendored Go tarball) for OBS or Koji builds is
   not planned. Add it on request.
-- systemd unit hardening: `DynamicUser=no` (stable owner for logs),
-  `User=conforward`, `ProtectSystem=strict`, `ReadWritePaths=/var/log/conforward
-  /var/lib/conforward`, `LoadCredentialEncrypted=`, `LimitNOFILE=1048576`,
-  `AmbientCapabilities=CAP_NET_BIND_SERVICE` only if the console port is <1024.
+- `packaging/` holds the units and the sysusers.d and tmpfiles.d files:
+  - `conforwardd.service`: user `conforward`, `StateDirectory=conforward`
+    (TOFU file), `LogsDirectory=conforward`, `LoadCredentialEncrypted=`
+    for secrets, `PropagatesReloadTo=conforwardd-frontend.service`.
+  - `conforwardd-frontend.service`: user `conforward-frontend`,
+    `StateDirectory=conforward-frontend` (SSH host key).
+    `AmbientCapabilities=CAP_NET_BIND_SERVICE` only if the console port is
+    below 1024.
+  - Both: `DynamicUser=no`, `ProtectSystem=strict`, `NoNewPrivileges=yes`,
+    an empty capability set, `SystemCallFilter=@system-service`, and
+    `LimitNOFILE=1048576`.
+  - sysusers.d adds both users to group `conforward-feed`. tmpfiles.d
+    creates `/run/conforward` as `conforward:conforward-feed` mode 2750.
+  - The config must be readable by both users, for example
+    `root:conforward-feed` mode 0640.
 
 ## Mocks (implemented)
 
