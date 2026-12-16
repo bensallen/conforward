@@ -16,9 +16,11 @@ import (
 	"github.com/bensallen/conforward/pkg/ring"
 )
 
-const (
+const statusTTL = time.Second
+
+// Variables for tests.
+var (
 	syncTimeout = 5 * time.Second
-	statusTTL   = time.Second
 	redialMin   = 100 * time.Millisecond
 	redialMax   = 5 * time.Second
 )
