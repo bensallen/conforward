@@ -14,6 +14,7 @@ import (
 	"context"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -74,6 +75,8 @@ type Ring struct {
 	nextEv  int64
 	wake    chan struct{}
 	closed  bool
+
+	ver atomic.Uint64 // incremented on each change, read without mu
 }
 
 // New returns a Ring that retains up to size bytes and up to size/16
@@ -135,6 +138,20 @@ func (r *Ring) Event(t time.Time, ev Event) {
 	r.wakeLocked()
 }
 
+// Skip moves the next write offset to off and drops all retained output.
+// It does nothing when off is not past the newest byte. Mirrors of
+// another Ring use it to keep that Ring's offsets across a gap.
+func (r *Ring) Skip(off int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || off <= r.head {
+		return
+	}
+	r.evict(off)
+	r.head = off
+	r.wakeLocked()
+}
+
 // Close wakes readers. Reads return what is buffered, then io.EOF.
 func (r *Ring) Close() {
 	r.mu.Lock()
@@ -144,6 +161,7 @@ func (r *Ring) Close() {
 }
 
 func (r *Ring) wakeLocked() {
+	r.ver.Add(1)
 	if r.wake != nil {
 		close(r.wake)
 		r.wake = nil
@@ -227,6 +245,11 @@ func (r *Ring) copyOut(dst []byte, off int64) {
 	n := copy(dst, r.buf[i:])
 	copy(dst[n:], r.buf)
 }
+
+// Version returns a counter that changes after each write, event and
+// Close. It takes no lock. A reader that saw the same value before its
+// last read has nothing new to read.
+func (r *Ring) Version() uint64 { return r.ver.Load() }
 
 // Stats is a snapshot of a Ring.
 type Stats struct {

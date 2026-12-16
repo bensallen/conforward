@@ -442,3 +442,57 @@ func TestPending(t *testing.T) {
 		t.Fatalf("lost: %d %v %v", n, ts, ok)
 	}
 }
+
+func TestVersion(t *testing.T) {
+	r := New(1024)
+	now := time.Now()
+	steps := []struct {
+		name   string
+		f      func()
+		change bool
+	}{
+		{"empty write", func() { r.Write(now, nil) }, false},
+		{"write", func() { r.Write(now, []byte("a")) }, true},
+		{"merged write", func() { r.Write(now, []byte("b")) }, true},
+		{"event", func() { r.Event(now, Event{Type: "x"}) }, true},
+		{"read", func() { r.Cursor(-1).TryRead() }, false},
+		{"close", r.Close, true},
+		{"write after close", func() { r.Write(now, []byte("c")) }, false},
+	}
+	for _, s := range steps {
+		v := r.Version()
+		s.f()
+		if got := r.Version() != v; got != s.change {
+			t.Errorf("%s: changed = %v, want %v", s.name, got, s.change)
+		}
+	}
+}
+
+func TestSkip(t *testing.T) {
+	r := New(1024)
+	now := time.Now()
+	c := r.Cursor(0)
+	r.Write(now, []byte("abc"))
+	r.Event(now, Event{Type: "x"})
+	r.Skip(2) // not past head
+	if st := r.Stats(); st.Head != 3 || st.Tail != 0 {
+		t.Fatalf("stats %+v", st)
+	}
+	r.Skip(10)
+	r.Write(now, []byte("de"))
+	b, err := c.TryRead()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Lost != 10 || len(b.Entries) != 1 || b.Entries[0].Offset != 10 || string(b.Entries[0].Data) != "de" {
+		t.Fatalf("batch %+v", b)
+	}
+	if st := r.Stats(); st.Head != 12 || st.Tail != 10 {
+		t.Fatalf("stats %+v", st)
+	}
+	r.Close()
+	r.Skip(100)
+	if r.Stats().Head != 12 {
+		t.Fatal("skip after close")
+	}
+}
