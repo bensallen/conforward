@@ -16,6 +16,7 @@
 #   AUX_CPUS   CPUs for the broker and load generator (12-15)
 #   SPAN       consoles per tail (1000)
 #   HOLD       split modes: nodeset the frontend keeps subscribed (none)
+#   PROFILE    file prefix: write PREFIX.cpu and PREFIX.trace for the collector
 #
 # The collector runs in a scope with CPUWeight=1000. In split modes the
 # frontend shares SVC_CPUS in a scope with CPUWeight=100, FRONT_CPU and
@@ -45,6 +46,9 @@ sleep 1
 
 coll=(-consoles "$CONSOLES" -rate "$RATE" -files files -keys keys
 	-warmup "${WARMUP}s" -duration "${DURATION}s" -out c.json)
+if [ -n "${PROFILE:-}" ]; then
+	coll+=(-cpuprofile "$PROFILE.cpu" -trace "$PROFILE.trace")
+fi
 burn=0
 loadscen=$scenario
 if [ "$scenario" = burn ]; then

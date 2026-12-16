@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"runtime/metrics"
 	"runtime/pprof"
+	"runtime/trace"
 	"strconv"
 	"sync"
 	"syscall"
@@ -180,6 +181,7 @@ func collect(args []string) error {
 	dur := fs.Duration("duration", 45*time.Second, "measured time")
 	out := fs.String("out", "", "result file")
 	cpuprofile := fs.String("cpuprofile", "", "write a CPU profile of the measured window")
+	traceFile := fs.String("trace", "", "write an execution trace of the first 5s of the measured window")
 	shells := fs.Int("shells", 0, "consoles, from node00000, that run a mock shell instead of a writer")
 	bmcDelay := fs.Duration("bmc-delay", 0, "mock shell: delay before each reply, as a BMC round trip")
 	feedInterval := fs.Duration("feed-interval", 0, "feed poll interval (split); 0 is the default")
@@ -278,6 +280,15 @@ func collect(args []string) error {
 		}
 		defer f.Close()
 		pprof.StartCPUProfile(f)
+	}
+	if *traceFile != "" {
+		f, err := os.Create(*traceFile)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		trace.Start(f)
+		time.AfterFunc(min(5*time.Second, *dur), trace.Stop)
 	}
 	sleepCtx(ctx, *dur)
 	pprof.StopCPUProfile()

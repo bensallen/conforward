@@ -138,8 +138,9 @@ type sconn struct {
 	pend []byte
 	subs map[uint32]*sub
 
-	dmu   sync.Mutex
-	dirty []*sub // subs with new output; a ring's lock may be held
+	// dirty is a stack of subs with new output, linked by sub.next.
+	// Ring writers push; poll takes the whole stack.
+	dirty atomic.Pointer[sub]
 }
 
 func newSconn(s *Server, nc net.Conn) *sconn {
@@ -151,8 +152,9 @@ type sub struct {
 	id      uint32
 	node    string
 	cur     *ring.Cursor
-	head    int64 // collector head at subscribe
-	dirty   atomic.Bool
+	head    int64       // collector head at subscribe
+	dirty   atomic.Bool // s is on the dirty stack
+	next    *sub        // set before the push, read after the take
 	unwatch func()
 	// Poll only.
 	synced bool
@@ -160,17 +162,24 @@ type sub struct {
 }
 
 // mark queues s for the next pass. It runs under s's ring lock, so it
-// must not block.
+// must not block. Writers on many cores call it at once; a mutex here
+// parks them on contention.
 func (c *sconn) mark(s *sub) {
 	if !s.dirty.CompareAndSwap(false, true) {
 		return
 	}
-	c.dmu.Lock()
-	c.dirty = append(c.dirty, s)
-	c.dmu.Unlock()
-	select {
-	case c.wake <- struct{}{}:
-	default:
+	for {
+		old := c.dirty.Load()
+		s.next = old
+		if c.dirty.CompareAndSwap(old, s) {
+			if old == nil {
+				select {
+				case c.wake <- struct{}{}:
+				default:
+				}
+			}
+			return
+		}
 	}
 }
 
@@ -324,10 +333,10 @@ func (c *sconn) poll(ctx context.Context) {
 			sleepCtx(ctx, d)
 		}
 		pass = time.Now()
-		c.dmu.Lock()
-		list := append(carry, c.dirty...)
-		c.dirty = c.dirty[:0]
-		c.dmu.Unlock()
+		list := carry
+		for s := c.dirty.Swap(nil); s != nil; s = s.next {
+			list = append(list, s)
+		}
 		if carry = c.readSubs(list); len(carry) > 0 {
 			retry.Reset(c.s.cfg.Interval)
 		}
