@@ -393,6 +393,11 @@ func (c *Cursor) read() (Batch, chan struct{}, error) {
 	live := r.live()
 	lo := c.firstUnread(live)
 	c.entries = c.entries[:0]
+	// Drop a buffer the last read mostly left unused. A follower
+	// that read a large backlog once must not keep it.
+	if cap(c.buf) > minBuffer && len(c.buf) < cap(c.buf)/4 {
+		c.buf = nil
+	}
 	c.buf = c.buf[:0]
 	for i := lo; i < len(live); i++ {
 		e := &live[i]

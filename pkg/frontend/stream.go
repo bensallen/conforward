@@ -16,14 +16,16 @@ import (
 
 const (
 	eventQueue = 64
+	// maxBatch is the largest output buffer a stream keeps for reuse.
+	maxBatch = 4 << 20
 	// drainTimeout bounds waiting for queued events to reach a client
 	// that has stopped reading.
 	drainTimeout = 5 * time.Second
 )
 
 // stream is a channel's output side. x/crypto channels must not be
-// written from several goroutines at once, so stdout writes hold outMu
-// and stderr is written only by the event goroutine.
+// written from several goroutines at once. Stdout writes go through
+// Write, and stderr is written only by the event goroutine.
 type stream struct {
 	ch  ssh.Channel
 	lib bool // JSON events for the library; text for stock ssh
@@ -32,7 +34,17 @@ type stream struct {
 	// drain bounds waiting for a client that stopped reading.
 	drain time.Duration
 
-	outMu  sync.Mutex
+	// Write batches concurrent writes: each write joins the pending
+	// batch, and one writer at a time writes a batch to ch.
+	outMu    sync.Mutex
+	outCond  sync.Cond
+	pend     []byte
+	spare    []byte
+	batch    uint64 // id of pend
+	written  uint64 // id of the last batch written
+	flushing bool
+	outErr   error
+
 	events chan wire.Event
 	quit   chan struct{} // closed by exit; events is never closed
 	done   chan struct{} // closed when writeEvents returns
@@ -42,15 +54,45 @@ type stream struct {
 
 func (c *conn) newStream(ch ssh.Channel, lib, pty bool) *stream {
 	st := &stream{ch: ch, lib: lib, pty: pty, now: c.srv.now, drain: c.srv.drainTimeout, events: make(chan wire.Event, eventQueue),
-		quit: make(chan struct{}), done: make(chan struct{}), exited: make(chan struct{})}
+		quit: make(chan struct{}), done: make(chan struct{}), exited: make(chan struct{}), batch: 1}
+	st.outCond.L = &st.outMu
 	go st.writeEvents()
 	return st
 }
 
+// Write returns after p is written to the channel. Writers that arrive
+// during a channel write join the next batch.
 func (st *stream) Write(p []byte) (int, error) {
 	st.outMu.Lock()
 	defer st.outMu.Unlock()
-	return st.ch.Write(p)
+	st.pend = append(st.pend, p...)
+	id := st.batch
+	for st.written < id && st.outErr == nil {
+		if st.flushing {
+			st.outCond.Wait()
+			continue
+		}
+		b := st.pend
+		st.pend, st.spare = st.spare[:0], nil
+		st.batch++
+		st.flushing = true
+		st.outMu.Unlock()
+		_, err := st.ch.Write(b)
+		st.outMu.Lock()
+		st.flushing = false
+		st.written++
+		if err != nil {
+			st.outErr = err
+		}
+		if cap(b) <= maxBatch {
+			st.spare = b
+		}
+		st.outCond.Broadcast()
+	}
+	if st.outErr != nil {
+		return 0, st.outErr
+	}
+	return len(p), nil
 }
 
 // json writes v as one JSON line on stdout.

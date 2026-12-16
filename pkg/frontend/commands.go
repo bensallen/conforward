@@ -3,6 +3,7 @@ package frontend
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"slices"
 	"sync"
 	"time"
@@ -129,7 +130,11 @@ func (c *conn) tail(ctx context.Context, st *stream, t wire.Tail) (err error) {
 		releases = append(releases, release)
 		w := &tailWriter{st: st, node: n, prefix: prefix}
 		head := r.Stats().Head
-		cur := r.Cursor(-1)
+		back := -1
+		if t.Lines == 0 {
+			back = t.Bytes
+		}
+		cur := r.Cursor(back)
 		if w.snapshot(ctx, cur, head, t) != nil {
 			return nil
 		}
@@ -153,6 +158,19 @@ type tailWriter struct {
 	node    string
 	prefix  bool
 	partial []byte
+	buf     bytes.Buffer
+	enc     *json.Encoder // writes to buf
+}
+
+// record writes r as one JSON line on stdout.
+func (w *tailWriter) record(r wire.Record) error {
+	if w.enc == nil {
+		w.enc = json.NewEncoder(&w.buf)
+	}
+	w.buf.Reset()
+	w.enc.Encode(r) // wire types always marshal
+	_, err := w.st.Write(w.buf.Bytes())
+	return err
 }
 
 type chunk struct {
@@ -253,7 +271,7 @@ func (w *tailWriter) follow(ctx context.Context, cur *ring.Cursor) {
 func (w *tailWriter) event(ctx context.Context, t time.Time, ev *ring.Event) {
 	e := wire.Event{Time: t, Type: ev.Type, Node: w.node, Message: ev.Reason}
 	if w.st.lib {
-		w.st.json(wire.Record{Node: w.node, Time: t, Event: &e})
+		w.record(wire.Record{Node: w.node, Time: t, Event: &e})
 		return
 	}
 	w.st.event(ctx, e)
@@ -262,7 +280,7 @@ func (w *tailWriter) event(ctx context.Context, t time.Time, ev *ring.Event) {
 func (w *tailWriter) data(off int64, t time.Time, p []byte) error {
 	switch {
 	case w.st.lib:
-		return w.st.json(wire.Record{Node: w.node, Time: t, Offset: off, Data: p})
+		return w.record(wire.Record{Node: w.node, Time: t, Offset: off, Data: p})
 	case !w.prefix:
 		_, err := w.st.Write(p)
 		return err

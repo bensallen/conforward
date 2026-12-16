@@ -246,3 +246,51 @@ func TestAcceptFails(t *testing.T) {
 func authzID(user string, groups ...string) authz.Identity {
 	return authz.Identity{User: user, Groups: groups}
 }
+
+// TestStreamWriteBatch blocks the channel on one write. Writes that
+// arrive meanwhile must go out together in one later write, and a
+// failed write must fail every writer in its batch.
+func TestStreamWriteBatch(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		ch := newFakeChannel()
+		ch.stall = make(chan struct{})
+		st := testStream(ch, true, false)
+		errs := make(chan error, 3)
+		write := func(s string) {
+			_, err := st.Write([]byte(s))
+			errs <- err
+		}
+		go write("a")
+		waitFor(t, "first write blocked", func() bool { return ch.waiting.Load() == 1 })
+		go write("b")
+		go write("c")
+		waitFor(t, "writers queued", func() bool {
+			st.outMu.Lock()
+			defer st.outMu.Unlock()
+			return len(st.pend) == 2
+		})
+		if fail {
+			ch.mu.Lock()
+			ch.failErr = errors.New("gone")
+			ch.mu.Unlock()
+		}
+		close(ch.stall)
+		for range 3 {
+			if err := <-errs; (err != nil) != fail {
+				t.Errorf("fail=%v: write error %v", fail, err)
+			}
+		}
+		if fail {
+			if _, err := st.Write([]byte("d")); err == nil {
+				t.Error("write after a failure succeeded")
+			}
+			continue
+		}
+		if got := ch.stdout.String(); got != "abc" && got != "acb" {
+			t.Errorf("stdout %q", got)
+		}
+		if n := ch.waiting.Load(); n != 2 {
+			t.Errorf("%d channel writes, want 2", n)
+		}
+	}
+}
