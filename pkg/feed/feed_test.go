@@ -1,8 +1,11 @@
 package feed
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -342,5 +345,73 @@ func TestWakeRace(t *testing.T) {
 	wg.Wait()
 	for i, r := range rings {
 		waitFor(t, names[i], func() bool { return r.Stats().Head == writes })
+	}
+}
+
+// TestCarry subscribes to more retained output than maxPending while the
+// frontend does not read. The server must stop at the cap, then send
+// every console's output once the frontend reads.
+func TestCarry(t *testing.T) {
+	const n, size = 100, 64 << 10
+	names := make([]string, n)
+	for i := range names {
+		names[i] = fmt.Sprintf("node%04d", i)
+	}
+	b := newBackend(names...)
+	for _, name := range names {
+		b.consoles[name].r.Write(time.Now(), bytes.Repeat([]byte{'x'}, size))
+	}
+	srv := NewServer(ServerConfig{Backend: b, Interval: time.Millisecond, Logger: quiet})
+	a, z := net.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go srv.ServeConn(ctx, a)
+	go func() {
+		var req []byte
+		for i := range names {
+			req = appendSub(req, uint32(i), names[i])
+		}
+		z.Write(req)
+	}()
+	waitFor(t, "pending output to fill", func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		for c := range srv.conns {
+			c.mu.Lock()
+			full := len(c.pend) >= maxPending
+			c.mu.Unlock()
+			return full
+		}
+		return false
+	})
+	got := make(map[uint32]int)
+	synced := 0
+	br := bufio.NewReader(z)
+	var buf []byte
+	for synced < n {
+		z.SetReadDeadline(time.Now().Add(5 * time.Second))
+		typ, p, err := readFrame(br, buf, maxClientFrame)
+		if err != nil {
+			t.Fatalf("after %d synced: %v", synced, err)
+		}
+		buf = p
+		switch typ {
+		case tData:
+			e, err := decodeEntry(typ, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if int(e.off) != got[e.id] {
+				t.Fatalf("id %d: offset %d, want %d", e.id, e.off, got[e.id])
+			}
+			got[e.id] += len(e.data)
+		case tSynced:
+			synced++
+		}
+	}
+	for i := range n {
+		if got[uint32(i)] != size {
+			t.Fatalf("id %d: got %d bytes, want %d", i, got[uint32(i)], size)
+		}
 	}
 }

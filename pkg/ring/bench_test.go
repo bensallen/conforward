@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -103,4 +105,70 @@ func byteSize(n int) string {
 		return string(rune('0'+n/1024)) + "KiB"
 	}
 	return map[int]string{16: "16B", 256: "256B"}[n]
+}
+
+// BenchmarkWriteWatch measures Write with a watcher shaped like the
+// feed's: "dirty" fails its CAS; "mark" queues and signals on every
+// write; "feed" adds a reader that drains on each signal, as the feed's
+// poll loop does.
+func BenchmarkWriteWatch(b *testing.B) {
+	for _, mode := range []string{"none", "dirty", "mark", "feed"} {
+		b.Run(mode, func(b *testing.B) {
+			r := New(64 << 10)
+			var flag atomic.Bool
+			var mu sync.Mutex
+			var list []int
+			wake := make(chan struct{}, 1)
+			mark := func() {
+				if !flag.CompareAndSwap(false, true) {
+					return
+				}
+				mu.Lock()
+				list = append(list, 1)
+				mu.Unlock()
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			}
+			done := make(chan struct{})
+			switch mode {
+			case "dirty":
+				flag.Store(true)
+				defer r.Watch(mark)()
+			case "mark":
+				defer r.Watch(func() {
+					flag.Store(false)
+					mark()
+					mu.Lock()
+					list = list[:0]
+					mu.Unlock()
+				})()
+			case "feed":
+				defer r.Watch(mark)()
+				c := r.Cursor(0)
+				go func() {
+					defer close(done)
+					for range wake {
+						mu.Lock()
+						list = list[:0]
+						mu.Unlock()
+						flag.Store(false)
+						c.TryRead()
+					}
+				}()
+			}
+			p := bytes.Repeat([]byte("x"), 64)
+			now := time.Now()
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				r.Write(now.Add(time.Duration(i)*2*time.Millisecond), p)
+			}
+			b.StopTimer()
+			close(wake)
+			if mode == "feed" {
+				<-done
+			}
+		})
+	}
 }

@@ -366,7 +366,7 @@ func (c *sconn) drain(s *sub) bool {
 	for {
 		c.mu.Lock()
 		full := len(c.pend) >= maxPending
-		_, live := c.subs[s.id]
+		live := c.subs[s.id] == s
 		c.mu.Unlock()
 		if full {
 			return false
@@ -376,7 +376,7 @@ func (c *sconn) drain(s *sub) bool {
 		}
 		b, err := s.cur.TryRead()
 		c.mu.Lock()
-		if _, live := c.subs[s.id]; !live {
+		if c.subs[s.id] != s {
 			c.mu.Unlock()
 			return true
 		}
