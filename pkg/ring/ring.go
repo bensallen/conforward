@@ -13,8 +13,8 @@ package ring
 import (
 	"context"
 	"io"
+	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -75,8 +75,7 @@ type Ring struct {
 	nextEv  int64
 	wake    chan struct{}
 	closed  bool
-
-	ver atomic.Uint64 // incremented on each change, read without mu
+	watch   []*func()
 }
 
 // New returns a Ring that retains up to size bytes and up to size/16
@@ -160,8 +159,27 @@ func (r *Ring) Close() {
 	r.wakeLocked()
 }
 
+// Watch runs f after each write, event, skip and Close, until stop is
+// called. f runs with the Ring's lock held: it must not block or call
+// the Ring.
+func (r *Ring) Watch(f func()) (stop func()) {
+	p := &f
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.watch = append(r.watch, p)
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if i := slices.Index(r.watch, p); i >= 0 {
+			r.watch = slices.Delete(r.watch, i, i+1)
+		}
+	}
+}
+
 func (r *Ring) wakeLocked() {
-	r.ver.Add(1)
+	for _, f := range r.watch {
+		(*f)()
+	}
 	if r.wake != nil {
 		close(r.wake)
 		r.wake = nil
@@ -246,11 +264,6 @@ func (r *Ring) copyOut(dst []byte, off int64) {
 	copy(dst[n:], r.buf)
 }
 
-// Version returns a counter that changes after each write, event and
-// Close. It takes no lock. A reader that saw the same value before its
-// last read has nothing new to read.
-func (r *Ring) Version() uint64 { return r.ver.Load() }
-
 // Stats is a snapshot of a Ring.
 type Stats struct {
 	// Head is the total bytes written. Tail is the oldest retained offset.
@@ -258,13 +271,15 @@ type Stats struct {
 	// Buffer is the allocated buffer size.
 	Buffer  int
 	Entries int
+	// Watchers is the number of functions set with Watch.
+	Watchers int
 }
 
 // Stats returns a snapshot.
 func (r *Ring) Stats() Stats {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return Stats{Head: r.head, Tail: r.tail, Buffer: len(r.buf), Entries: len(r.live())}
+	return Stats{Head: r.head, Tail: r.tail, Buffer: len(r.buf), Entries: len(r.live()), Watchers: len(r.watch)}
 }
 
 // Cursor reads a Ring from a position.

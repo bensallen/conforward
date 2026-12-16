@@ -113,6 +113,12 @@ func (b *fakeBackend) Rekey(n string) error {
 // pair runs a Server for b on a Unix socket and a Client connected to it.
 func pair(t *testing.T, b Backend) *Client {
 	t.Helper()
+	cl, _ := pairServer(t, b)
+	return cl
+}
+
+func pairServer(t *testing.T, b Backend) (*Client, *Server) {
+	t.Helper()
 	path := t.TempDir() + "/feed.sock"
 	ln, err := net.Listen("unix", path)
 	if err != nil {
@@ -133,7 +139,7 @@ func pair(t *testing.T, b Backend) *Client {
 	case <-time.After(5 * time.Second):
 		t.Fatal("client not ready")
 	}
-	return cl
+	return cl, srv
 }
 
 func TestMirror(t *testing.T) {
@@ -224,5 +230,117 @@ func TestRemoveAndAdd(t *testing.T) {
 			t.Fatalf("names %v", cl.Names())
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// subCount returns the subscriptions on all of srv's connections.
+func subCount(t *testing.T, srv *Server) int {
+	t.Helper()
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	n := 0
+	for c := range srv.conns {
+		c.mu.Lock()
+		n += len(c.subs)
+		c.mu.Unlock()
+	}
+	return n
+}
+
+func waitFor(t *testing.T, what string, f func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !f() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestReap(t *testing.T) {
+	b := newBackend("n1")
+	b.consoles["n1"].r.Write(time.Now(), []byte("old\n"))
+	cl, srv := pairServer(t, b)
+	m := cl.Console("n1")
+	r1 := m.Ring()
+	r2 := m.Ring()
+	if r1 != r2 || subCount(t, srv) != 1 {
+		t.Fatalf("second Ring: same ring %v, subs %d", r1 == r2, subCount(t, srv))
+	}
+	m.Release()
+	cl.reap(time.Now().Add(time.Hour)) // one reference left
+	if subCount(t, srv) != 1 {
+		t.Fatal("reaped a mirror in use")
+	}
+	m.Release()
+	m.Release()                         // extra release is ignored
+	cl.reap(time.Now().Add(-time.Hour)) // idle, but not long enough
+	if subCount(t, srv) != 1 {
+		t.Fatal("reaped a mirror before idleTTL")
+	}
+	cl.reap(time.Now().Add(time.Hour))
+	waitFor(t, "unsubscribe", func() bool { return subCount(t, srv) == 0 })
+
+	// The old ring stops; a new Ring call subscribes again with the
+	// retained output.
+	b.consoles["n1"].r.Write(time.Now(), []byte("new\n"))
+	r3 := m.Ring()
+	defer m.Release()
+	if r3 == r1 {
+		t.Fatal("Ring after reap returned the old ring")
+	}
+	if st := r3.Stats(); st.Head != 8 || st.Tail != 0 {
+		t.Fatalf("resubscribed mirror %+v", st)
+	}
+	if st := r1.Stats(); st.Head != 4 {
+		t.Fatalf("old mirror got data: %+v", st)
+	}
+}
+
+func TestRingClosed(t *testing.T) {
+	cl := NewClient(ClientConfig{Logger: quiet})
+	cl.handle(tNames, []byte(`["n1"]`))
+	m := cl.Console("n1")
+	r := m.Ring() // not connected
+	defer m.Release()
+	if _, err := r.Cursor(0).TryRead(); !errors.Is(err, io.EOF) {
+		t.Fatalf("ring of unconnected client: %v", err)
+	}
+	cl.reap(time.Now()) // not connected: no-op
+}
+
+// TestWakeRace writes from many goroutines while the feed runs, and
+// checks the mirror ends with every byte. A write that lands between
+// taking the dirty list and clearing a flag must not be lost.
+func TestWakeRace(t *testing.T) {
+	const writers, writes = 8, 2000
+	names := make([]string, writers)
+	for i := range names {
+		names[i] = string(rune('a' + i))
+	}
+	b := newBackend(names...)
+	cl, _ := pairServer(t, b)
+	rings := make([]*ring.Ring, writers)
+	for i, n := range names {
+		m := cl.Console(n)
+		rings[i] = m.Ring()
+		defer m.Release()
+	}
+	var wg sync.WaitGroup
+	for i, n := range names {
+		r := b.consoles[n].r
+		wg.Go(func() {
+			for range writes {
+				r.Write(time.Now(), []byte{byte('a' + i)})
+				if i%2 == 0 {
+					time.Sleep(time.Duration(i) * time.Microsecond)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for i, r := range rings {
+		waitFor(t, names[i], func() bool { return r.Stats().Head == writes })
 	}
 }

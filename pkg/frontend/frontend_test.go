@@ -39,11 +39,22 @@ type fakeConsole struct {
 	reconnects int
 	writeErr   error
 	breakErr   error
+	refs       int
 }
 
 func newConsole() *fakeConsole { return &fakeConsole{r: ring.New(64 << 10)} }
 
-func (f *fakeConsole) Ring() *ring.Ring { return f.r }
+func (f *fakeConsole) Ring() *ring.Ring {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refs++
+	return f.r
+}
+func (f *fakeConsole) Release() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refs--
+}
 func (f *fakeConsole) Write(p []byte) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -206,6 +217,23 @@ func newTunedHarness(t testing.TB, mod func(*Config), tune func(*Server)) *harne
 			}
 		case <-time.After(10 * time.Second):
 			t.Error("Serve did not return")
+		}
+		// Serve returns before handlers finish; wait for releases.
+		deadline := time.Now().Add(5 * time.Second)
+		for n, c := range b.consoles {
+			for {
+				c.mu.Lock()
+				refs := c.refs
+				c.mu.Unlock()
+				if refs == 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Errorf("%s: %d ring references not released", n, refs)
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
 		}
 	})
 	return h
@@ -426,4 +454,21 @@ func jsonLines[T any](t *testing.T, s string) []T {
 		out = append(out, v)
 	}
 	return out
+}
+
+// plainConsole has no Release method.
+type plainConsole struct{ Console }
+
+func TestConsoleRing(t *testing.T) {
+	f := newConsole()
+	r, release := consoleRing(plainConsole{f})
+	release()
+	if r != f.r || f.refs != 1 {
+		t.Fatalf("ring %p refs %d", r, f.refs)
+	}
+	f.Release()
+	_, release = consoleRing(f)
+	if release(); f.refs != 0 {
+		t.Fatalf("refs %d after release", f.refs)
+	}
 }

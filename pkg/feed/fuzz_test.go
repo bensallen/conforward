@@ -7,18 +7,30 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/bensallen/conforward/pkg/ring"
 )
 
-// FuzzServerConn feeds arbitrary bytes to a server connection. The
-// server must not panic and must close the connection on bad input.
+// FuzzServerConn feeds arbitrary bytes to a server connection, as a
+// compromised frontend could. The server must not panic, must return
+// once the connection closes, and must remove every ring watcher.
 func FuzzServerConn(f *testing.F) {
 	f.Add(appendSub(nil, 1, "n1"))
 	f.Add(append(appendSub(nil, 1, "n1"), appendID(nil, tUnsub, 1)...))
-	f.Add(appendJSON(nil, tCall, []byte(`{"seq":1,"op":"status","node":"n1"}`)))
+	f.Add(append(appendSub(nil, 1, "n1"), appendSub(nil, 1, "n1")...))
+	f.Add(append(appendSub(nil, 7, "n2"), appendSub(nil, 8, "nope")...))
+	for _, op := range []string{"status", "break", "reconnect", "rekey", "bogus"} {
+		f.Add(appendJSON(nil, tCall, []byte(`{"seq":1,"op":"`+op+`","node":"n1"}`)))
+	}
 	f.Add(appendJSON(nil, tCall, []byte(`{"seq":1,"op":"input","node":"n1","data":"YQ=="}`)))
+	f.Add(appendJSON(nil, tCall, []byte(`{"seq":1,"op":"input","node":"zz","data":"YQ=="}`)))
+	f.Add(appendJSON(nil, tCall, []byte(`{"seq":`)))
+	f.Add(appendID(nil, tData, 1, 0))
 	f.Add([]byte{0, 0, 0, 1, 99})
+	f.Add([]byte{0, 0, 0, 0})
 	f.Add([]byte{0xff, 0xff, 0xff, 0xff})
-	b := newBackend("n1")
+	b := newBackend("n1", "n2")
+	b.consoles["n1"].r.Write(time.Now(), []byte("retained output\n"))
 	srv := NewServer(ServerConfig{Backend: b, Interval: time.Millisecond, Logger: quiet})
 	f.Fuzz(func(t *testing.T, in []byte) {
 		a, z := net.Pipe()
@@ -44,6 +56,79 @@ func FuzzServerConn(f *testing.F) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("server did not return")
 		}
+		for _, n := range []string{"n1", "n2"} {
+			if w := b.consoles[n].r.Stats().Watchers; w != 0 {
+				t.Fatalf("%s: %d watchers left", n, w)
+			}
+		}
+	})
+}
+
+// FuzzDecode checks each decoder on arbitrary payloads: it must not
+// panic, and a payload it accepts must encode back to the same bytes.
+func FuzzDecode(f *testing.F) {
+	for _, fr := range [][]byte{
+		appendData(nil, 1, 2, 3, []byte("abc")),
+		appendEvent(nil, 1, 2, 3, "connected", "ok"),
+		appendID(nil, tSynced, 1, 3),
+		appendID(nil, tGone, 1),
+		appendSub(nil, 9, "node0001"),
+	} {
+		f.Add(fr[4], fr[5:])
+	}
+	f.Fuzz(func(t *testing.T, typ byte, p []byte) {
+		var back []byte
+		switch typ % 5 {
+		case 0:
+			if e, err := decodeEntry(tData, p); err == nil {
+				back = appendData(nil, e.id, e.off, e.t, e.data)
+			}
+		case 1:
+			if e, err := decodeEntry(tEvent, p); err == nil {
+				back = appendEvent(nil, e.id, e.off, e.t, e.typ, e.reason)
+			}
+		case 2:
+			if id, head, err := decodeSynced(p); err == nil {
+				back = appendID(nil, tSynced, id, head)
+			}
+		case 3:
+			if id, err := decodeID(p); err == nil {
+				back = appendID(nil, tGone, id)
+				p = p[:4]
+			}
+		case 4:
+			if id, node, err := decodeSub(p); err == nil {
+				back = appendSub(nil, id, node)
+			}
+		}
+		if back != nil && !bytes.Equal(back[5:], p) {
+			t.Fatalf("round trip %x != %x", back[5:], p)
+		}
+	})
+}
+
+// FuzzReadFrame reads frames from arbitrary bytes. Every frame must be
+// within the limit, and reading must end with an error.
+func FuzzReadFrame(f *testing.F) {
+	f.Add(appendSub(nil, 1, "n1"))
+	f.Add([]byte{0, 0, 0, 2, 1})
+	f.Add([]byte{0, 2, 0, 1, 1, 0})
+	f.Fuzz(func(t *testing.T, in []byte) {
+		br := bufio.NewReader(bytes.NewReader(in))
+		var buf []byte
+		for read := 0; ; {
+			_, p, err := readFrame(br, buf, maxServerFrame)
+			if err != nil {
+				return
+			}
+			if len(p) >= maxServerFrame {
+				t.Fatalf("frame of %d bytes", len(p))
+			}
+			if read += len(p) + 5; read > len(in) {
+				t.Fatalf("read %d bytes from %d", read, len(in))
+			}
+			buf = p
+		}
 	})
 }
 
@@ -63,6 +148,8 @@ func FuzzClientFrames(f *testing.F) {
 		var out bytes.Buffer
 		c.out = bufio.NewWriter(&out)
 		m := c.Console("n1")
+		ms := &msub{id: 1, m: m, r: ring.New(c.cfg.Scrollback), synced: make(chan struct{})}
+		m.sub, c.byID[1] = ms, ms
 		br := bufio.NewReader(bytes.NewReader(in))
 		for {
 			typ, p, err := readFrame(br, nil, maxClientFrame)
@@ -73,7 +160,7 @@ func FuzzClientFrames(f *testing.F) {
 				break
 			}
 		}
-		if st := m.r.Stats(); st.Head < st.Tail || st.Head-st.Tail > int64(c.cfg.Scrollback) {
+		if st := ms.r.Stats(); st.Head < st.Tail || st.Head-st.Tail > int64(c.cfg.Scrollback) {
 			t.Fatalf("mirror %+v", st)
 		}
 	})

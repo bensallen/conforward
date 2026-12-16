@@ -117,9 +117,16 @@ func (c *conn) tail(ctx context.Context, st *stream, t wire.Tail) (err error) {
 	}
 	prefix := len(nodes) > 1
 	var wg sync.WaitGroup
-	defer wg.Wait()
+	var releases []func()
+	defer func() {
+		wg.Wait()
+		for _, f := range releases {
+			f()
+		}
+	}()
 	for _, n := range sp.local {
-		r := sp.consoles[n].Ring()
+		r, release := consoleRing(sp.consoles[n])
+		releases = append(releases, release)
 		w := &tailWriter{st: st, node: n, prefix: prefix}
 		head := r.Stats().Head
 		cur := r.Cursor(-1)

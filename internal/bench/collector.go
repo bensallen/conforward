@@ -168,7 +168,7 @@ func collect(args []string) error {
 	fs := flag.NewFlagSet("collector", flag.ExitOnError)
 	mode := fs.String("mode", "single", "single or split")
 	n := fs.Int("consoles", 10000, "consoles")
-	rate := fs.Float64("rate", 15, "writes per second per console")
+	rate := fs.Float64("rate", 15, "writes per second per console; 0 for idle consoles")
 	scrollback := fs.Int("scrollback", 64<<10, "ring size")
 	brokerAddr := fs.String("broker", "127.0.0.1:19092", "Kafka broker")
 	fileRoot := fs.String("files", "", "file sink root; empty disables")
@@ -253,11 +253,11 @@ func collect(args []string) error {
 		return fmt.Errorf("mode %q", *mode)
 	}
 
-	interval := time.Duration(float64(time.Second) / *rate)
+	interval := time.Duration(float64(time.Second) / max(*rate, 1e-9))
 	start := time.Now()
 	var writers sync.WaitGroup
 	for i, name := range b.names {
-		if i < *shells {
+		if i < *shells || *rate <= 0 {
 			continue
 		}
 		r := b.by[name].r

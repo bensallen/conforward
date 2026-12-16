@@ -10,6 +10,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bensallen/conforward/pkg/collector"
@@ -51,8 +52,10 @@ type Backend interface {
 // ServerConfig configures a Server.
 type ServerConfig struct {
 	Backend Backend
-	// Interval is how often the server reads subscribed rings. Defaults
-	// to 5ms.
+	// Interval is the shortest time between two passes over the rings
+	// with new output. A write after a quiet period goes out at once;
+	// under load, writes wait up to Interval and go out together.
+	// Defaults to 1ms.
 	Interval time.Duration
 	Logger   *slog.Logger
 }
@@ -61,17 +64,20 @@ type ServerConfig struct {
 type Server struct {
 	cfg ServerConfig
 	log *slog.Logger
+
+	mu    sync.Mutex
+	conns map[*sconn]struct{}
 }
 
 // NewServer returns a Server.
 func NewServer(cfg ServerConfig) *Server {
 	if cfg.Interval <= 0 {
-		cfg.Interval = 5 * time.Millisecond
+		cfg.Interval = time.Millisecond
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	return &Server{cfg: cfg, log: cfg.Logger}
+	return &Server{cfg: cfg, log: cfg.Logger, conns: map[*sconn]struct{}{}}
 }
 
 // Serve accepts frontends on ln until ctx is done or ln fails. It closes
@@ -100,7 +106,16 @@ func (s *Server) ServeConn(ctx context.Context, nc net.Conn) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	context.AfterFunc(ctx, func() { nc.Close() })
-	c := &sconn{s: s, nc: nc, kick: make(chan struct{}, 1), calls: make(chan struct{}, maxCalls), subs: map[uint32]*sub{}}
+	c := newSconn(s, nc)
+	s.mu.Lock()
+	s.conns[c] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		c.unwatchAll()
+		s.mu.Lock()
+		delete(s.conns, c)
+		s.mu.Unlock()
+	}()
 	var wg sync.WaitGroup
 	wg.Go(func() { c.writer(ctx); cancel() })
 	wg.Go(func() { c.poll(ctx) })
@@ -115,25 +130,64 @@ func (s *Server) ServeConn(ctx context.Context, nc net.Conn) {
 type sconn struct {
 	s     *Server
 	nc    net.Conn
-	kick  chan struct{}
+	kick  chan struct{} // wakes the writer
+	wake  chan struct{} // wakes poll
 	calls chan struct{}
 
 	mu   sync.Mutex
 	pend []byte
 	subs map[uint32]*sub
-	list []*sub // subs, for poll; rebuilt when nil
-	next int    // poll only
+
+	dmu   sync.Mutex
+	dirty []*sub // subs with new output; a ring's lock may be held
+}
+
+func newSconn(s *Server, nc net.Conn) *sconn {
+	return &sconn{s: s, nc: nc, kick: make(chan struct{}, 1), wake: make(chan struct{}, 1),
+		calls: make(chan struct{}, maxCalls), subs: map[uint32]*sub{}}
 }
 
 type sub struct {
-	id     uint32
-	node   string
-	r      *ring.Ring
-	cur    *ring.Cursor
-	ver    uint64
-	head   int64 // collector head at subscribe
+	id      uint32
+	node    string
+	cur     *ring.Cursor
+	head    int64 // collector head at subscribe
+	dirty   atomic.Bool
+	unwatch func()
+	// Poll only.
 	synced bool
 	gone   bool
+}
+
+// mark queues s for the next pass. It runs under s's ring lock, so it
+// must not block.
+func (c *sconn) mark(s *sub) {
+	if !s.dirty.CompareAndSwap(false, true) {
+		return
+	}
+	c.dmu.Lock()
+	c.dirty = append(c.dirty, s)
+	c.dmu.Unlock()
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// unsubLocked removes a sub. c.mu is held.
+func (c *sconn) unsubLocked(id uint32) {
+	if s, ok := c.subs[id]; ok {
+		delete(c.subs, id)
+		s.unwatch()
+	}
+}
+
+func (c *sconn) unwatchAll() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id := range c.subs {
+		c.unsubLocked(id)
+	}
 }
 
 // queueLocked appends to the pending output and wakes the writer. c.mu
@@ -200,10 +254,7 @@ func (c *sconn) reader(ctx context.Context) error {
 				return err
 			}
 			c.mu.Lock()
-			if _, ok := c.subs[id]; ok {
-				delete(c.subs, id)
-				c.list = nil
-			}
+			c.unsubLocked(id)
 			c.mu.Unlock()
 		case tCall:
 			var cl call
@@ -234,62 +285,78 @@ func (c *sconn) subscribe(id uint32, node string) {
 		return
 	}
 	r := con.Ring()
-	c.subs[id] = &sub{id: id, node: node, r: r, cur: r.Cursor(-1), ver: r.Version() - 1, head: r.Stats().Head}
-	c.list = nil
+	s := &sub{id: id, node: node, cur: r.Cursor(-1), head: r.Stats().Head}
+	s.unwatch = r.Watch(func() { c.mark(s) })
+	c.subs[id] = s
+	c.mark(s) // send the retained output
 }
 
-// poll reads changed rings every interval and checks for added or
-// removed consoles every namesInterval.
+// poll sends new output when a ring changes, at most once per Interval,
+// and checks for added or removed consoles every namesInterval. It does
+// no work for rings without new output.
 func (c *sconn) poll(ctx context.Context) {
-	t := time.NewTicker(c.s.cfg.Interval)
-	defer t.Stop()
-	var names []string
-	var lastNames time.Time
-	for {
-		if now := time.Now(); now.Sub(lastNames) >= namesInterval {
-			lastNames = now
-			if n := c.s.cfg.Backend.Names(); !slices.Equal(n, names) {
-				names = n
-				j, _ := json.Marshal(n)
-				c.queue(func(b []byte) []byte { return appendJSON(b, tNames, j) })
-			}
+	names := time.NewTicker(namesInterval)
+	defer names.Stop()
+	var last []string
+	sendNames := func() {
+		if n := c.s.cfg.Backend.Names(); !slices.Equal(n, last) {
+			last = n
+			j, _ := json.Marshal(n)
+			c.queue(func(b []byte) []byte { return appendJSON(b, tNames, j) })
 		}
-		c.readSubs()
+	}
+	sendNames()
+	var carry []*sub // left over from a pass that filled the output
+	var pass time.Time
+	retry := time.NewTimer(0)
+	<-retry.C
+	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-names.C:
+			sendNames()
+			continue
+		case <-c.wake:
+		case <-retry.C:
+		}
+		if d := c.s.cfg.Interval - time.Since(pass); d > 0 {
+			sleepCtx(ctx, d)
+		}
+		pass = time.Now()
+		c.dmu.Lock()
+		list := append(carry, c.dirty...)
+		c.dirty = c.dirty[:0]
+		c.dmu.Unlock()
+		if carry = c.readSubs(list); len(carry) > 0 {
+			retry.Reset(c.s.cfg.Interval)
 		}
 	}
 }
 
-func (c *sconn) readSubs() {
-	c.mu.Lock()
-	if c.list == nil {
-		c.list = make([]*sub, 0, len(c.subs))
-		for _, s := range c.subs {
-			c.list = append(c.list, s)
-		}
-	}
-	list := c.list
-	c.mu.Unlock()
-	// Start where the last pass stopped, so a full buffer does not
-	// starve the consoles late in the list.
-	for k := range list {
-		i := (c.next + k) % len(list)
-		s := list[i]
+// readSubs drains the subs in list. When the pending output fills, it
+// returns the subs not yet drained.
+func (c *sconn) readSubs(list []*sub) []*sub {
+	for i, s := range list {
+		// Clear before reading: a write after this marks s again, and
+		// at worst causes one empty read.
+		s.dirty.Store(false)
 		if s.gone {
 			continue
 		}
-		v := s.r.Version()
-		if v == s.ver && s.synced {
-			continue
-		}
-		s.ver = v
 		if !c.drain(s) {
-			c.next = i
-			return
+			return slices.Clone(list[i:])
 		}
+	}
+	return nil
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
 	}
 }
 
@@ -302,7 +369,6 @@ func (c *sconn) drain(s *sub) bool {
 		_, live := c.subs[s.id]
 		c.mu.Unlock()
 		if full {
-			s.ver-- // read again next pass
 			return false
 		}
 		if !live {
@@ -328,6 +394,7 @@ func (c *sconn) drain(s *sub) bool {
 		if errors.Is(err, io.EOF) {
 			s.gone = true
 			c.pend = appendID(c.pend, tGone, s.id)
+			c.unsubLocked(s.id)
 		}
 		c.queueLocked(func(b []byte) []byte { return b })
 		c.mu.Unlock()

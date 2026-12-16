@@ -33,7 +33,10 @@ type ClientConfig struct {
 	Dial func(ctx context.Context) (net.Conn, error)
 	// Scrollback is the size of each mirror ring. Defaults to 64 KiB.
 	Scrollback int
-	Logger     *slog.Logger
+	// IdleTimeout is how long a mirror without users stays subscribed.
+	// Defaults to 30s.
+	IdleTimeout time.Duration
+	Logger      *slog.Logger
 }
 
 // Client mirrors a collector's consoles for a frontend. It redials the
@@ -49,7 +52,7 @@ type Client struct {
 	names  []string
 	set    map[string]bool
 	byNode map[string]*Mirror
-	byID   map[uint32]*Mirror
+	byID   map[uint32]*msub
 	nextID uint32
 	seq    uint64
 	calls  map[uint64]chan reply
@@ -66,11 +69,14 @@ func NewClient(cfg ClientConfig) *Client {
 	if cfg.Scrollback <= 0 {
 		cfg.Scrollback = 64 << 10
 	}
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = 30 * time.Second
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
 	return &Client{cfg: cfg, log: cfg.Logger, set: map[string]bool{}, byNode: map[string]*Mirror{},
-		byID: map[uint32]*Mirror{}, calls: map[uint64]chan reply{}, ready: make(chan struct{})}
+		byID: map[uint32]*msub{}, calls: map[uint64]chan reply{}, ready: make(chan struct{})}
 }
 
 // Ready is closed once the Client knows the collector's consoles.
@@ -109,6 +115,7 @@ func (c *Client) serve(ctx context.Context, nc net.Conn) error {
 	c.nc, c.out = nc, bufio.NewWriterSize(nc, 4<<10)
 	c.mu.Unlock()
 	defer c.disconnect()
+	go c.reaper(ctx)
 	br := bufio.NewReaderSize(nc, 256<<10)
 	var buf []byte
 	for {
@@ -132,10 +139,9 @@ func (c *Client) disconnect() {
 		delete(c.calls, seq)
 	}
 	for _, m := range c.byNode {
-		m.closed = true
-		m.close()
+		m.closeLocked()
 	}
-	c.byID, c.byNode = map[uint32]*Mirror{}, map[string]*Mirror{}
+	c.byID, c.byNode = map[uint32]*msub{}, map[string]*Mirror{}
 	c.names, c.set = nil, map[string]bool{}
 }
 
@@ -147,10 +153,10 @@ func (c *Client) handle(typ byte, p []byte) error {
 			return err
 		}
 		c.mu.Lock()
-		m := c.byID[e.id]
+		ms := c.byID[e.id]
 		c.mu.Unlock()
-		if m != nil {
-			m.apply(typ, e)
+		if ms != nil {
+			ms.apply(typ, e)
 		}
 	case tSynced:
 		id, head, err := decodeSynced(p)
@@ -158,10 +164,10 @@ func (c *Client) handle(typ byte, p []byte) error {
 			return err
 		}
 		c.mu.Lock()
-		m := c.byID[id]
+		ms := c.byID[id]
 		c.mu.Unlock()
-		if m != nil && head >= 0 {
-			m.syncOnce.Do(func() { close(m.synced) })
+		if ms != nil && head >= 0 {
+			ms.done()
 		}
 	case tGone:
 		id, err := decodeID(p)
@@ -169,16 +175,11 @@ func (c *Client) handle(typ byte, p []byte) error {
 			return err
 		}
 		c.mu.Lock()
-		m := c.byID[id]
-		if m != nil {
-			delete(c.byID, id)
-			delete(c.byNode, m.node)
-			m.closed = true
+		if ms := c.byID[id]; ms != nil {
+			delete(c.byNode, ms.m.node)
+			ms.m.closeLocked()
 		}
 		c.mu.Unlock()
-		if m != nil {
-			m.close()
-		}
 	case tNames:
 		var names []string
 		if err := json.Unmarshal(p, &names); err != nil {
@@ -214,24 +215,39 @@ func (c *Client) handle(typ byte, p []byte) error {
 	return nil
 }
 
-func (c *Client) subscribe(m *Mirror) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if m.subscribed || m.closed || c.out == nil {
-		return
+// reaper unsubscribes mirrors that have had no users for IdleTimeout.
+func (c *Client) reaper(ctx context.Context) {
+	ttl := c.cfg.IdleTimeout
+	t := time.NewTicker(ttl / 4)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		c.reap(time.Now().Add(-ttl))
 	}
-	m.subscribed = true
-	c.subscribeLocked(m)
-	c.out.Flush()
 }
 
-func (c *Client) subscribeLocked(m *Mirror) {
-	c.nextID++
-	if c.nextID == 0 {
-		c.nextID = 1
+// reap unsubscribes mirrors idle since before cutoff and drops their
+// rings.
+func (c *Client) reap(cutoff time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.out == nil {
+		return
 	}
-	c.byID[c.nextID] = m
-	c.out.Write(appendSub(nil, c.nextID, m.node))
+	for _, m := range c.byNode {
+		if m.sub == nil || m.refs > 0 || m.idle.After(cutoff) {
+			continue
+		}
+		delete(c.byID, m.sub.id)
+		c.out.Write(appendID(nil, tUnsub, m.sub.id))
+		m.sub.done()
+		m.sub = nil
+	}
+	c.out.Flush()
 }
 
 // Names returns the collector's consoles. The caller must not modify it.
@@ -259,7 +275,7 @@ func (c *Client) Console(node string) *Mirror {
 	}
 	m := c.byNode[node]
 	if m == nil {
-		m = &Mirror{c: c, node: node, r: ring.New(c.cfg.Scrollback), synced: make(chan struct{})}
+		m = &Mirror{c: c, node: node}
 		c.byNode[node] = m
 	}
 	c.mu.Unlock()
@@ -306,27 +322,40 @@ func (c *Client) Rekey(node string) error {
 }
 
 // Mirror is a frontend copy of one collector console. It implements the
-// frontend's Console interface.
+// frontend's Console interface. Each Ring call takes a reference and
+// each Release drops one. After IdleTimeout without references, the Client
+// unsubscribes and drops the mirror ring. The next Ring call subscribes
+// again.
 type Mirror struct {
 	c    *Client
 	node string
-	r    *ring.Ring
 
 	// Guarded by c.mu.
-	subscribed, closed bool
-
-	synced   chan struct{}
-	syncOnce sync.Once
+	sub    *msub // nil while not subscribed
+	refs   int
+	idle   time.Time // when refs last reached 0
+	closed bool
 }
 
-func (m *Mirror) apply(typ byte, e entry) {
-	head := m.r.Stats().Head
+// msub is one subscription of a mirror.
+type msub struct {
+	id     uint32
+	m      *Mirror
+	r      *ring.Ring
+	synced chan struct{}
+	once   sync.Once
+}
+
+func (ms *msub) done() { ms.once.Do(func() { close(ms.synced) }) }
+
+func (ms *msub) apply(typ byte, e entry) {
+	head := ms.r.Stats().Head
 	if typ == tEvent {
 		if e.off < head {
 			return
 		}
-		m.r.Skip(e.off)
-		m.r.Event(time.Unix(0, e.t), ring.Event{Type: e.typ, Reason: e.reason})
+		ms.r.Skip(e.off)
+		ms.r.Event(time.Unix(0, e.t), ring.Event{Type: e.typ, Reason: e.reason})
 		return
 	}
 	end := e.off + int64(len(e.data))
@@ -337,24 +366,67 @@ func (m *Mirror) apply(typ byte, e entry) {
 		e.data = e.data[head-e.off:]
 		e.off = head
 	}
-	m.r.Skip(e.off)
-	m.r.Write(time.Unix(0, e.t), e.data)
+	ms.r.Skip(e.off)
+	ms.r.Write(time.Unix(0, e.t), e.data)
 }
 
-func (m *Mirror) close() {
-	m.syncOnce.Do(func() { close(m.synced) })
-	m.r.Close()
-}
-
-// Ring returns the mirror ring. It first waits until the ring holds the
-// output the collector retained at subscribe time, for up to 5s.
-func (m *Mirror) Ring() *ring.Ring {
-	m.c.subscribe(m)
-	select {
-	case <-m.synced:
-	case <-time.After(syncTimeout):
+// closeLocked closes the mirror for good. c.mu is held.
+func (m *Mirror) closeLocked() {
+	m.closed = true
+	if m.sub != nil {
+		delete(m.c.byID, m.sub.id)
+		m.sub.done()
+		m.sub.r.Close()
 	}
-	return m.r
+}
+
+// Ring takes a reference and returns the mirror ring. It subscribes when
+// needed and waits until the ring holds the output the collector
+// retained at subscribe time, for up to 5s. A closed mirror returns a
+// closed ring.
+func (m *Mirror) Ring() *ring.Ring {
+	c := m.c
+	c.mu.Lock()
+	m.refs++
+	ms := m.sub
+	if ms == nil {
+		ms = &msub{m: m, r: ring.New(c.cfg.Scrollback), synced: make(chan struct{})}
+		switch {
+		case m.closed || c.out == nil:
+			ms.r.Close()
+			ms.done()
+		default:
+			c.nextID++
+			if c.nextID == 0 {
+				c.nextID = 1
+			}
+			ms.id = c.nextID
+			c.byID[ms.id] = ms
+			m.sub = ms
+			c.out.Write(appendSub(nil, ms.id, m.node))
+			c.out.Flush()
+		}
+	}
+	c.mu.Unlock()
+	t := time.NewTimer(syncTimeout)
+	defer t.Stop()
+	select {
+	case <-ms.synced:
+	case <-t.C:
+	}
+	return ms.r
+}
+
+// Release drops a reference taken by Ring.
+func (m *Mirror) Release() {
+	m.c.mu.Lock()
+	defer m.c.mu.Unlock()
+	if m.refs > 0 {
+		m.refs--
+		if m.refs == 0 {
+			m.idle = time.Now()
+		}
+	}
 }
 
 // Write sends input to the console.

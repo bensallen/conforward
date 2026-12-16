@@ -47,6 +47,21 @@ type Console interface {
 	Reconnect()
 }
 
+// Releaser is an optional Console method. The server calls Release once
+// for each Ring call, when it stops reading that ring.
+type Releaser interface {
+	Release()
+}
+
+// consoleRing returns c's ring and the function that releases it.
+func consoleRing(c Console) (*ring.Ring, func()) {
+	r := c.Ring()
+	if rel, ok := c.(Releaser); ok {
+		return r, rel.Release
+	}
+	return r, func() {}
+}
+
 // Location is where a node is collected. Both fields are empty when no
 // instance collects it.
 type Location struct {

@@ -148,7 +148,8 @@ func (ss *session) notice(msg string) {
 func (ss *session) run() error {
 	defer ss.unregister()
 	defer ss.cancel()
-	r := ss.console.Ring()
+	r, release := consoleRing(ss.console)
+	defer release()
 	head := r.Stats().Head
 	cur := r.Cursor(ss.replay)
 	go ss.input()

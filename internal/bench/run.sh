@@ -15,6 +15,7 @@
 #   SVC_CPUS   CPUs for the collector and frontend (0-11)
 #   AUX_CPUS   CPUs for the broker and load generator (12-15)
 #   SPAN       consoles per tail (1000)
+#   HOLD       split modes: nodeset the frontend keeps subscribed (none)
 #
 # The collector runs in a scope with CPUWeight=1000. In split modes the
 # frontend shares SVC_CPUS in a scope with CPUWeight=100, FRONT_CPU and
@@ -65,7 +66,7 @@ split | splittls)
 	cpid=$!
 	sleep 2
 	systemd-run --user --scope --quiet -p CPUWeight=100 -p CPUQuota="$FRONT_CPU" -p MemoryMax="$FRONT_MEM" \
-		taskset -c "$SVC_CPUS" "$BENCH" frontend -feed "$feed" -ssh "$ssh_addr" -keys keys -burn "$burn" \
+		taskset -c "$SVC_CPUS" "$BENCH" frontend -feed "$feed" -ssh "$ssh_addr" -keys keys -burn "$burn" -hold "${HOLD:-}" \
 		-warmup "$((WARMUP - 2))s" -duration "${DURATION}s" -out f.json &
 	pids+=($!)
 	;;

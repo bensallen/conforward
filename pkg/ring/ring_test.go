@@ -443,9 +443,12 @@ func TestPending(t *testing.T) {
 	}
 }
 
-func TestVersion(t *testing.T) {
+func TestWatch(t *testing.T) {
 	r := New(1024)
 	now := time.Now()
+	var n, other int
+	r.Watch(func() { n++ })
+	stopOther := r.Watch(func() { other++ })
 	steps := []struct {
 		name   string
 		f      func()
@@ -455,16 +458,25 @@ func TestVersion(t *testing.T) {
 		{"write", func() { r.Write(now, []byte("a")) }, true},
 		{"merged write", func() { r.Write(now, []byte("b")) }, true},
 		{"event", func() { r.Event(now, Event{Type: "x"}) }, true},
+		{"skip", func() { r.Skip(100) }, true},
+		{"skip back", func() { r.Skip(1) }, false},
 		{"read", func() { r.Cursor(-1).TryRead() }, false},
+		{"stop other", func() { stopOther(); stopOther() }, false},
 		{"close", r.Close, true},
 		{"write after close", func() { r.Write(now, []byte("c")) }, false},
 	}
 	for _, s := range steps {
-		v := r.Version()
+		v := n
 		s.f()
-		if got := r.Version() != v; got != s.change {
+		if got := n != v; got != s.change {
 			t.Errorf("%s: changed = %v, want %v", s.name, got, s.change)
 		}
+	}
+	if other != 4 {
+		t.Errorf("stopped watcher ran %d times, want 4", other)
+	}
+	if w := r.Stats().Watchers; w != 1 {
+		t.Errorf("watchers %d, want 1", w)
 	}
 }
 
@@ -495,4 +507,81 @@ func TestSkip(t *testing.T) {
 	if r.Stats().Head != 12 {
 		t.Fatal("skip after close")
 	}
+}
+
+// FuzzRing runs operations decoded from the input against a Ring and
+// checks a cursor against every byte written. Console output from a BMC
+// has any size and timing; the Ring must keep its invariants for all.
+func FuzzRing(f *testing.F) {
+	f.Add(uint16(64), []byte{0, 10, 1, 2, 0, 200, 3, 5, 4, 0, 255})
+	f.Add(uint16(1), []byte{0, 3, 0, 3, 2, 0})
+	f.Add(uint16(1000), []byte{3, 50, 0, 40, 1, 4, 2})
+	f.Fuzz(func(t *testing.T, size uint16, ops []byte) {
+		r := New(int(size%4096) + 1)
+		c := r.Cursor(0)
+		var notified int
+		stop := r.Watch(func() { notified++ })
+		var all []byte
+		var got []byte
+		var lost int64
+		ms := 0
+		read := func() {
+			b, _ := c.TryRead()
+			lost += b.Lost
+			for _, e := range b.Entries {
+				if e.Event == nil {
+					if want := int64(len(got)) + lost; e.Offset != want {
+						t.Fatalf("offset %d, want %d", e.Offset, want)
+					}
+					got = append(got, e.Data...)
+				}
+			}
+		}
+		for len(ops) >= 2 {
+			op, arg := ops[0]%6, int(ops[1])
+			ops = ops[2:]
+			before := notified
+			changed := true
+			switch op {
+			case 0:
+				p := bytes.Repeat([]byte{byte(arg)}, arg*arg%(r.max*2+1))
+				ms += arg % 3
+				r.Write(at(ms), p)
+				all = append(all, p...)
+				changed = len(p) > 0
+			case 1:
+				r.Event(at(ms), Event{Type: "e", Reason: string(rune(arg))})
+			case 2:
+				read()
+				changed = false
+			case 3:
+				head := r.Stats().Head
+				r.Skip(head + int64(arg))
+				all = append(all, make([]byte, arg)...)
+				changed = arg > 0
+			case 4:
+				stop()
+				changed = false
+			case 5:
+				r.Cursor(arg - 128).TryRead()
+				changed = false
+			}
+			if st := r.Stats(); st.Head != int64(len(all)) || st.Head < st.Tail || st.Head-st.Tail > int64(r.max) || st.Buffer > r.max {
+				t.Fatalf("stats %+v max %d", st, r.max)
+			}
+			if !changed && notified != before {
+				t.Fatalf("op %d notified without a change", op)
+			}
+		}
+		for {
+			n := len(got) + int(lost)
+			read()
+			if len(got)+int(lost) == n {
+				break
+			}
+		}
+		if int64(len(got))+lost != int64(len(all)) {
+			t.Fatalf("got %d + lost %d != written %d", len(got), lost, len(all))
+		}
+	})
 }
