@@ -154,7 +154,7 @@ from [d/2, d]. The backoff resets after a session stays up for 30s.
 
 ### IPMI SOL
 
-- `github.com/bougou/go-ipmi` v0.9.2, pure Go, lanplus with cipher suite
+- `github.com/bougou/go-ipmi` v0.9.3, pure Go, lanplus with cipher suite
   selection. Supported suites: 0–3 and 15–17 (auth None/SHA1/SHA256,
   integrity None/SHA1-96/SHA256-128, crypt None/AES-128). The default is
   17, with 3 as the fallback. `cipher_suite: auto` negotiates.

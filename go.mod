@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/bensallen/node_inventory v0.0.0-20261215201656-0590c57b2eb2
 	github.com/bensallen/nodeset v0.0.0-20261214224807-1e67ddf772aa
-	github.com/bougou/go-ipmi v0.9.2
+	github.com/bougou/go-ipmi v0.9.3
 	github.com/coder/websocket v1.8.16
 	github.com/creack/pty v1.1.24
 	github.com/jcmturner/gokrb5/v8 v8.4.4

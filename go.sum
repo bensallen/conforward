@@ -2,8 +2,8 @@ github.com/bensallen/node_inventory v0.0.0-20261215201656-0590c57b2eb2 h1:C7xkvh
 github.com/bensallen/node_inventory v0.0.0-20261215201656-0590c57b2eb2/go.mod h1:hIZWoWNtnZe47n3fZcRgWTQDNHFZqjCZp4NqtXthSJo=
 github.com/bensallen/nodeset v0.0.0-20261214224807-1e67ddf772aa h1:WSXdBOmlSy5Wq2E5O6oyQPgn86UljOPEaI+cp9WpR6g=
 github.com/bensallen/nodeset v0.0.0-20261214224807-1e67ddf772aa/go.mod h1:7oOxlVwKzHudainDsYIsR0+wnA7cXHAHbCKlJoftppE=
-github.com/bougou/go-ipmi v0.9.2 h1:Oc2jvRwJRr2xsoyT02FhMz14ihS6VFBvgRuAOlcsgwM=
-github.com/bougou/go-ipmi v0.9.2/go.mod h1:09+IrJAgPdIwDEl2eBPQ/61e5Pl1m0WoBczP2oUwTN8=
+github.com/bougou/go-ipmi v0.9.3 h1:QLKF8fxObR60sXlhCpnCE1bhAPwEtXkrXBNDBQMFWrg=
+github.com/bougou/go-ipmi v0.9.3/go.mod h1:09+IrJAgPdIwDEl2eBPQ/61e5Pl1m0WoBczP2oUwTN8=
 github.com/coder/websocket v1.8.16 h1:3u7G2/C4IF5ncN2CgWFzJDxi6r2YcAkrH4iuhW9Ufwo=
 github.com/coder/websocket v1.8.16/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
 github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ33E=
