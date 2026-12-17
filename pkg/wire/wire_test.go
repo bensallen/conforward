@@ -5,7 +5,15 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
+
+var fixedNow = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+func TestMain(m *testing.M) {
+	now = func() time.Time { return fixedNow }
+	m.Run()
+}
 
 func TestParseCommand(t *testing.T) {
 	tests := []struct {
@@ -41,6 +49,21 @@ func TestParseCommand(t *testing.T) {
 		{"tail -n 99999999999999999999 n1", nil, "invalid argument"},
 		{"tail -n 2000000000 n1", nil, "want 0 to"},
 		{"tail", nil, "tail: missing operand"},
+		{"grep panic n[1-2]", Grep{Pattern: "panic", Nodes: "n[1-2]"}, ""},
+		{"grep --since 2026-12-01 --until 2026-12-02T10:30 a n1", Grep{Pattern: "a", Nodes: "n1",
+			Since: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), Until: time.Date(2026, 12, 2, 10, 30, 0, 0, time.UTC)}, ""},
+		{"grep --since 2026-12-01T10:00:00-05:00 a n1", Grep{Pattern: "a", Nodes: "n1", Since: time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)}, ""},
+		{"grep --since 2h --until 90m a n1", Grep{Pattern: "a", Nodes: "n1", Since: fixedNow.Add(-2 * time.Hour), Until: fixedNow.Add(-90 * time.Minute)}, ""},
+		{"grep --since 7d a n1", Grep{Pattern: "a", Nodes: "n1", Since: fixedNow.Add(-7 * 24 * time.Hour)}, ""},
+		{"grep --since 1h --until 2h a n1", nil, "since must be before until"},
+		{"grep --since -1h a n1", nil, "--since"},
+		{"grep --since xd a n1", nil, "--since"},
+		{"grep --until 100001d a n1", nil, "--until"},
+		{"grep --since yesterday a n1", nil, "--since"},
+		{"grep a( n1", nil, "pattern: error parsing regexp"},
+		{"grep " + strings.Repeat("a", MaxPattern+1) + " n1", nil, "pattern: want 1 to"},
+		{"grep a", nil, "grep: want PATTERN NODESET"},
+		{"grep a n1 n2", nil, "grep: want PATTERN NODESET"},
 		{"nodes", Nodes{}, ""},
 		{"nodes @compute", Nodes{Nodes: "@compute"}, ""},
 		{"status", Status{}, ""},
@@ -59,6 +82,7 @@ func TestParseCommand(t *testing.T) {
 		{"tail n\xff", nil, "invalid character"},
 		{"n\u200b1", nil, "invalid character"},
 		{strings.Repeat("a", MaxRequest+1), nil, "command over 4096 bytes"},
+		{"attach " + strings.Repeat("&", 1000), nil, "command over 4096 bytes when encoded"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {
@@ -102,6 +126,10 @@ func TestDecodeChannel(t *testing.T) {
 		{ChanAttach, `{"node":"n1\n"}`, nil, "invalid character"},
 		{ChanTail, `{"nodes":"n[1-2]","lines":5,"follow":true}`, Tail{Nodes: "n[1-2]", Lines: 5, Follow: true}, ""},
 		{ChanTail, `{"nodes":"n1","bytes":-1}`, nil, "want 0 to"},
+		{ChanGrep, `{"pattern":"a","nodes":"n1","since":"2026-12-01T00:00:00Z"}`, Grep{Pattern: "a", Nodes: "n1", Since: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}, ""},
+		{ChanGrep, `{"pattern":"a\u0007","nodes":"n1"}`, nil, "invalid character"},
+		{ChanGrep, `{"pattern":"","nodes":"n1"}`, nil, "pattern: want 1 to"},
+		{ChanGrep, `{"pattern":"a"}`, nil, "nodes is required"},
 		{ChanNodes, ``, Nodes{}, ""},
 		{ChanNodes, `{"nodes":"n1"}`, Nodes{Nodes: "n1"}, ""},
 		{ChanStatus, `{}`, Status{}, ""},
@@ -143,6 +171,7 @@ func TestDecodeChannel(t *testing.T) {
 func TestRoundTrip(t *testing.T) {
 	cmds := []Command{
 		Attach{Node: "n1", Mode: ModeRW, Replay: 5}, Tail{Nodes: "n[1-2]", Lines: 3, Bytes: 4, Follow: true},
+		Grep{Pattern: "a.b", Nodes: "n1", Since: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
 		Nodes{Nodes: "n1"}, Status{}, Who{Nodes: "n1"}, Reconnect{Nodes: "n1"}, Kick{Nodes: "n1", User: "u"}, Rekey{Nodes: "n1"},
 	}
 	seen := map[string]bool{}

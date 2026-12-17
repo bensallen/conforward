@@ -177,6 +177,7 @@ func TestClientBadFrames(t *testing.T) {
 	}{
 		{"short data", append(appendFrame(nil, tData, 3), 1, 2, 3)},
 		{"short synced", append(appendFrame(nil, tSynced, 3), 1, 2, 3)},
+		{"short epoch", append(appendFrame(nil, tEpoch, 3), 1, 2, 3)},
 		{"short gone", append(appendFrame(nil, tGone, 3), 1, 2, 3)},
 		{"bad names", appendJSON(nil, tNames, []byte("{"))},
 		{"bad reply", appendJSON(nil, tReply, []byte("{"))},

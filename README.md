@@ -48,6 +48,13 @@ go test -race -cover ./...
 CONFORWARD_SCALE_NODES=20000 go test -run TestScaleSSH -v ./pkg/mock/fleet/
 ```
 
+The Kafka integration tests start `apache/kafka` (KRaft) in podman:
+
+```sh
+go test -tags kafka ./pkg/sink/kafka ./pkg/history
+CONFORWARD_HISTORY_COST=10000 go test -tags kafka -run TestCost -v ./pkg/history
+```
+
 The interop tests against `ipmitool`, `ipmiconsole`, and `websocat` run when
 those tools are installed (or `WEBSOCAT=/path/to/websocat`).
 

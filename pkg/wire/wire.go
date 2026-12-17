@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,7 @@ const Namespace = "@conforward.github.io"
 const (
 	ChanAttach    = "attach" + Namespace
 	ChanTail      = "tail" + Namespace
+	ChanGrep      = "grep" + Namespace
 	ChanNodes     = "nodes" + Namespace
 	ChanStatus    = "status" + Namespace
 	ChanWho       = "who" + Namespace
@@ -73,6 +75,8 @@ const (
 	MaxRequest = 4096
 	// MaxReplay caps a requested replay. The ring caps it further.
 	MaxReplay = 1 << 30
+	// MaxPattern caps a grep pattern.
+	MaxPattern = 1024
 )
 
 // Mode is a requested console access mode.
@@ -110,6 +114,16 @@ type Tail struct {
 	Follow bool `json:"follow,omitempty"`
 }
 
+// Grep prints the lines of past console output that match Pattern, an
+// RE2 regular expression. Zero Until means now. Zero Since means 24
+// hours before Until.
+type Grep struct {
+	Pattern string    `json:"pattern"`
+	Nodes   string    `json:"nodes"`
+	Since   time.Time `json:"since,omitzero"`
+	Until   time.Time `json:"until,omitzero"`
+}
+
 // Nodes reports console status. Empty Nodes means this instance's nodes.
 type Nodes struct {
 	Nodes string `json:"nodes,omitempty"`
@@ -144,6 +158,7 @@ type Help struct{}
 
 func (Attach) Channel() string    { return ChanAttach }
 func (Tail) Channel() string      { return ChanTail }
+func (Grep) Channel() string      { return ChanGrep }
 func (Nodes) Channel() string     { return ChanNodes }
 func (Status) Channel() string    { return ChanStatus }
 func (Who) Channel() string       { return ChanWho }
@@ -172,6 +187,22 @@ func (t Tail) validate() error {
 		return fmt.Errorf("lines and bytes: want 0 to %d", MaxReplay)
 	}
 	return checkName("nodes", t.Nodes, true)
+}
+
+func (g Grep) validate() error {
+	if g.Pattern == "" || len(g.Pattern) > MaxPattern {
+		return fmt.Errorf("pattern: want 1 to %d bytes", MaxPattern)
+	}
+	if err := checkName("pattern", g.Pattern, true); err != nil {
+		return err
+	}
+	if _, err := regexp.Compile(g.Pattern); err != nil {
+		return fmt.Errorf("pattern: %w", err)
+	}
+	if !g.Since.IsZero() && !g.Until.IsZero() && !g.Since.Before(g.Until) {
+		return errors.New("since must be before until")
+	}
+	return checkName("nodes", g.Nodes, true)
 }
 
 func (n Nodes) validate() error     { return checkName("nodes", n.Nodes, false) }
@@ -221,6 +252,8 @@ func DecodeChannel(channel string, payload []byte) (Command, error) {
 		cmd = &Attach{}
 	case ChanTail:
 		cmd = &Tail{}
+	case ChanGrep:
+		cmd = &Grep{}
 	case ChanNodes:
 		cmd = &Nodes{}
 	case ChanStatus:
@@ -265,6 +298,8 @@ func deref(c Command) Command {
 		return *v
 	case *Tail:
 		return *v
+	case *Grep:
+		return *v
 	case *Nodes:
 		return *v
 	case *Status:
@@ -289,6 +324,10 @@ const Usage = `usage: ssh [-t] HOST COMMAND
   ro NODE | rw NODE            attach read-only or read-write
   attach [--ro|--rw] [--replay SIZE] NODE
   tail [-n LINES|-c BYTES] [-f] NODESET
+  grep [--since TIME] [--until TIME] PATTERN NODESET
+                               search past output; PATTERN is RE2
+                               without spaces (use \s); TIME is RFC 3339,
+                               YYYY-MM-DD, or a duration ago (90m, 2h, 7d)
   nodes [NODESET]              console status, JSON lines
   status                       instance status, JSON
 admin:
@@ -314,6 +353,10 @@ func ParseCommand(s string) (Command, error) {
 	}
 	if err := cmd.validate(); err != nil {
 		return nil, err
+	}
+	// JSON escapes can make the library form longer than s.
+	if cmd.Channel() != "" && len(Encode(cmd)) > MaxRequest {
+		return nil, fmt.Errorf("command over %d bytes when encoded", MaxRequest)
 	}
 	return cmd, nil
 }
@@ -371,6 +414,26 @@ func parseArgs(name string, args []string) (Command, error) {
 		fs.IntVarP(&t.Bytes, "bytes", "c", 0, "")
 		fs.BoolVarP(&t.Follow, "follow", "f", false, "")
 		post = operand(&t.Nodes, true)
+	case "grep":
+		g := &Grep{}
+		cmd = g
+		since := fs.String("since", "", "")
+		until := fs.String("until", "", "")
+		post = func() error {
+			if fs.NArg() != 2 {
+				return errors.New("grep: want PATTERN NODESET")
+			}
+			g.Pattern, g.Nodes = fs.Arg(0), fs.Arg(1)
+			var err error
+			t := now()
+			if g.Since, err = parseTime(*since, t); err != nil {
+				return fmt.Errorf("grep: --since: %w", err)
+			}
+			if g.Until, err = parseTime(*until, t); err != nil {
+				return fmt.Errorf("grep: --until: %w", err)
+			}
+			return nil
+		}
 	case "nodes":
 		n := &Nodes{}
 		cmd, post = n, operand(&n.Nodes, false)
@@ -411,6 +474,41 @@ func parseArgs(name string, args []string) (Command, error) {
 		}
 	}
 	return deref(cmd), nil
+}
+
+var now = time.Now
+
+// parseTime parses an RFC 3339 time, a UTC date or date and time, or a
+// duration before now with an optional d (24h) unit. Empty is zero.
+func parseTime(s string, now time.Time) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), nil
+		}
+	}
+	d, err := parseAgo(s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("time %q: want RFC 3339, YYYY-MM-DD, or a duration such as 90m, 2h, or 7d", s)
+	}
+	return now.Add(-d).UTC(), nil
+}
+
+func parseAgo(s string) (time.Duration, error) {
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		n, err := strconv.Atoi(days)
+		if err != nil || n < 0 || n > 100000 {
+			return 0, errors.New("bad days")
+		}
+		return time.Duration(n) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err == nil && d < 0 {
+		err = errors.New("negative")
+	}
+	return d, err
 }
 
 // ParseSize parses a byte count with an optional K, KiB, M, or MiB
@@ -465,11 +563,14 @@ const (
 
 // Record is one entry of a library tail channel, as a JSON line.
 type Record struct {
-	Node   string    `json:"node"`
-	Time   time.Time `json:"time"`
-	Offset int64     `json:"offset"`
-	Data   []byte    `json:"data,omitempty"`
-	Event  *Event    `json:"event,omitempty"`
+	Node string    `json:"node"`
+	Time time.Time `json:"time"`
+	// Epoch names the offset space: offsets compare only within one
+	// epoch. It is 0 for Kafka records without an epoch header.
+	Epoch  int64  `json:"epoch,omitempty"`
+	Offset int64  `json:"offset"`
+	Data   []byte `json:"data,omitempty"`
+	Event  *Event `json:"event,omitempty"`
 }
 
 // NodeStatus is one line of the nodes command.

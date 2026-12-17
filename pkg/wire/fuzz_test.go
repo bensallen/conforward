@@ -28,6 +28,11 @@ func checkCommand(t *testing.T, in string, cmd Command) {
 		if c.Lines < 0 || c.Bytes < 0 || c.Lines > MaxReplay || c.Bytes > MaxReplay {
 			t.Fatalf("%q: bad tail %#v", in, c)
 		}
+	case Grep:
+		names = []string{c.Nodes, c.Pattern}
+		if len(c.Pattern) > MaxPattern || !c.Since.IsZero() && !c.Until.IsZero() && !c.Since.Before(c.Until) {
+			t.Fatalf("%q: bad grep %#v", in, c)
+		}
 	case Nodes:
 		names = []string{c.Nodes}
 	case Who:
@@ -66,6 +71,8 @@ func FuzzParseCommand(f *testing.F) {
 		"nodes", "nodes @compute", "status", "who n[1-2]", "reconnect n1", "kick --user alice n1",
 		"rekey n1", "-x", "tail -n -1 n1", "ro --rw n1", "attach --replay 1024MiB n1",
 		"tail -nf n1", "kick --user= n1", "attach -- n1", "tail -- -n", "node01\x00",
+		"grep panic n1", "grep --since 2h --until 1h a n[1-2]", "grep --since 2026-12-01 x n1",
+		"grep --since 2026-12-01T10:00:00+05:00 (a|b)+ n1", "grep --since 9999999h a n1",
 	} {
 		f.Add(s)
 	}
@@ -90,10 +97,11 @@ func FuzzParseCommand(f *testing.F) {
 }
 
 func FuzzDecodeChannel(f *testing.F) {
-	chans := []string{ChanAttach, ChanTail, ChanNodes, ChanStatus, ChanWho, ChanReconnect, ChanKick, ChanRekey}
+	chans := []string{ChanAttach, ChanTail, ChanNodes, ChanStatus, ChanWho, ChanReconnect, ChanKick, ChanRekey, ChanGrep}
 	for i, p := range []string{
 		`{"node":"n1","mode":"ro","replay":10}`, `{"nodes":"n[1-2]","lines":5,"follow":true}`,
 		`{"nodes":"n1"}`, `{}`, ``, `{"nodes":"n1"}`, `{"nodes":"n1","user":"bob"}`, `{"nodes":"n1"}`,
+		`{"pattern":"a","nodes":"n1","since":"2026-12-01T00:00:00Z","until":"2026-12-02T00:00:00+01:00"}`,
 		`{"node":"n1"}{}`, `null`, `{"node":"\u0000"}`, `{"replay":1e99}`, `{"node":"n1","Node":"n2"}`,
 	} {
 		f.Add(uint8(i), []byte(p))

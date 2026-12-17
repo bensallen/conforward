@@ -19,6 +19,9 @@ LimitNOFILE=1048576
 CPUWeight=100
 #CPUQuota=400%
 #MemoryMax=4G
+# history.kafka secrets: create with systemd-creds encrypt, then refer to
+# them in the config as {credential: NAME}.
+#LoadCredentialEncrypted=kafka-ro-password:/etc/conforward/credstore/kafka-ro-password.cred
 # Uncomment for a console.listen port below 1024.
 #AmbientCapabilities=CAP_NET_BIND_SERVICE
 #CapabilityBoundingSet=CAP_NET_BIND_SERVICE

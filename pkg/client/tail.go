@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/bensallen/nodeset"
 
@@ -33,9 +34,38 @@ type TailOptions struct {
 //
 // With Follow, Tail returns when ctx is done, with ctx.Err().
 func (c *Client) Tail(ctx context.Context, nodes string, opt TailOptions, fn func(wire.Record) error) error {
+	return c.fanOut(ctx, nodes, opt.Events, fn, func(set string) wire.Command {
+		return wire.Tail{Nodes: set, Lines: opt.Lines, Bytes: opt.Bytes, Follow: opt.Follow}
+	})
+}
+
+// GrepOptions configures Grep.
+type GrepOptions struct {
+	// Since and Until bound the search. Zero Until means now. Zero Since
+	// means 24 hours before Until.
+	Since, Until time.Time
+	// Events receives service events that are not records.
+	Events func(wire.Event)
+}
+
+// Grep sends each line of past output of nodes that matches pattern, an
+// RE2 regular expression, to fn. A record holds one line. Records are in
+// time order per node. Records of different nodes interleave. It runs
+// the search on every instance that owns one of the nodes. Calls to fn
+// and Events do not overlap. An error from fn stops Grep and is
+// returned.
+func (c *Client) Grep(ctx context.Context, pattern, nodes string, opt GrepOptions, fn func(wire.Record) error) error {
+	return c.fanOut(ctx, nodes, opt.Events, fn, func(set string) wire.Command {
+		return wire.Grep{Pattern: pattern, Nodes: set, Since: opt.Since, Until: opt.Until}
+	})
+}
+
+// fanOut runs the record command that cmd builds on the dialed instance,
+// and on each owner it redirects to.
+func (c *Client) fanOut(ctx context.Context, nodes string, events func(wire.Event), fn func(wire.Record) error, cmd func(string) wire.Command) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	t := &tail{c: c, opt: opt, fn: fn, cancel: cancel, owners: map[string]bool{}}
+	t := &tail{c: c, cmd: cmd, events: events, fn: fn, cancel: cancel, owners: map[string]bool{}}
 	err := t.run(ctx, c.addr, nodes, true)
 	t.wg.Wait()
 	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
@@ -51,7 +81,8 @@ func (c *Client) Tail(ctx context.Context, nodes string, opt TailOptions, fn fun
 
 type tail struct {
 	c      *Client
-	opt    TailOptions
+	cmd    func(nodes string) wire.Command
+	events func(wire.Event)
 	fn     func(wire.Record) error
 	cancel context.CancelCauseFunc
 	wg     sync.WaitGroup
@@ -62,12 +93,12 @@ type tail struct {
 }
 
 func (t *tail) event(e wire.Event) {
-	if t.opt.Events == nil {
+	if t.events == nil {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.opt.Events(e)
+	t.events(e)
 }
 
 func (t *tail) record(r wire.Record) {
@@ -78,7 +109,7 @@ func (t *tail) record(r wire.Record) {
 	}
 }
 
-// run tails nodes on addr. On the dialed instance (first), redirect
+// run runs the command on addr. On the dialed instance (first), redirect
 // events start a tail on the owner.
 func (t *tail) run(ctx context.Context, addr, nodes string, first bool) error {
 	redirected := false
@@ -101,8 +132,7 @@ func (t *tail) run(ctx context.Context, addr, nodes string, first bool) error {
 		}
 		t.event(e)
 	}
-	cmd := wire.Tail{Nodes: nodes, Lines: t.opt.Lines, Bytes: t.opt.Bytes, Follow: t.opt.Follow}
-	k, err := t.c.open(ctx, addr, cmd, events)
+	k, err := t.c.open(ctx, addr, t.cmd(nodes), events)
 	if err != nil {
 		return rejectErr(err)
 	}

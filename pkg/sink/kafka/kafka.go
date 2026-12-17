@@ -4,7 +4,8 @@
 // record per ring entry, keyed by node name so a node stays on one
 // partition in order. The value is the console bytes exactly as received.
 // Headers carry the arrival time (ts, RFC 3339 with nanoseconds), the
-// ring offset of the first byte, the instance and the protocol. Events,
+// ring offset of the first byte, the ring epoch, the instance and the
+// protocol. Offsets compare only between records of one epoch. Events,
 // such as connected and disconnected, are records with an empty value and
 // event and reason headers.
 //
@@ -35,12 +36,15 @@ import (
 // Source is a console's output, normally a *ring.Cursor.
 type Source interface {
 	TryRead() (ring.Batch, error)
+	// Epoch names the offset space of the Source's offsets.
+	Epoch() int64
 }
 
 // Header keys.
 const (
 	HeaderTime     = "ts"
 	HeaderOffset   = "offset"
+	HeaderEpoch    = "epoch"
 	HeaderInstance = "instance"
 	HeaderProto    = "proto"
 	HeaderEvent    = "event"
@@ -106,6 +110,7 @@ type Sink struct {
 type console struct {
 	name    string
 	proto   kgo.RecordHeader
+	epoch   kgo.RecordHeader
 	src     Source
 	mu      sync.Mutex
 	removed bool
@@ -190,7 +195,9 @@ func (s *Sink) Add(name, proto string, src Source) error {
 	if _, ok := s.consoles[name]; ok {
 		return fmt.Errorf("kafka: console %s already added", name)
 	}
-	c := &console{name: name, proto: kgo.RecordHeader{Key: HeaderProto, Value: []byte(proto)}, src: src}
+	c := &console{name: name, src: src,
+		proto: kgo.RecordHeader{Key: HeaderProto, Value: []byte(proto)},
+		epoch: kgo.RecordHeader{Key: HeaderEpoch, Value: strconv.AppendInt(nil, src.Epoch(), 10)}}
 	s.consoles[name] = c
 	s.order = append(s.order, c)
 	return nil
@@ -324,11 +331,11 @@ func (s *Sink) produce(c *console, b ring.Batch) {
 }
 
 func (s *Sink) record(c *console, t time.Time, off int64, v []byte, event, reason string) *kgo.Record {
-	h := make([]kgo.RecordHeader, 0, 6)
+	h := make([]kgo.RecordHeader, 0, 7)
 	h = append(h,
 		kgo.RecordHeader{Key: HeaderTime, Value: t.UTC().AppendFormat(nil, time.RFC3339Nano)},
 		kgo.RecordHeader{Key: HeaderOffset, Value: strconv.AppendInt(nil, off, 10)},
-		s.headers[0], c.proto)
+		c.epoch, s.headers[0], c.proto)
 	if event != "" {
 		h = append(h, kgo.RecordHeader{Key: HeaderEvent, Value: []byte(event)})
 		if reason != "" {

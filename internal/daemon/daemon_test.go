@@ -316,9 +316,15 @@ func TestRunAllProtocols(t *testing.T) {
 	e.config("node[1-3]", fmt.Sprintf(`sinks:
   file: {enabled: true, root: %s, flush_max_delay: 0s}
   kafka: {enabled: true, brokers: [%s], linger: 10ms}
+history: {enabled: true}
 `, logs, kc.ListenAddrs()[0]))
 	d := e.start()
 	e.waitUp(d, "node1", "node2", "node3")
+	// The frontend reads the sink's records back from Kafka.
+	waitFor(t, "grep", func() bool {
+		out, err := e.ssh(d, "grep --since 1h seq= node2")
+		return err == nil && strings.Contains(out, "seq=")
+	})
 
 	out, err := e.ssh(d, "status")
 	if err != nil || !strings.Contains(out, `"instance":"cf-test"`) || !strings.Contains(out, `"consoles":3`) || !strings.Contains(out, `"version":"test"`) {

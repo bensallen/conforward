@@ -73,12 +73,13 @@ func FuzzDecode(f *testing.F) {
 		appendID(nil, tSynced, 1, 3),
 		appendID(nil, tGone, 1),
 		appendSub(nil, 9, "node0001"),
+		appendID(nil, tEpoch, 1, -5),
 	} {
 		f.Add(fr[4], fr[5:])
 	}
 	f.Fuzz(func(t *testing.T, typ byte, p []byte) {
 		var back []byte
-		switch typ % 5 {
+		switch typ % 6 {
 		case 0:
 			if e, err := decodeEntry(tData, p); err == nil {
 				back = appendData(nil, e.id, e.off, e.t, e.data)
@@ -99,6 +100,10 @@ func FuzzDecode(f *testing.F) {
 		case 4:
 			if id, node, err := decodeSub(p); err == nil {
 				back = appendSub(nil, id, node)
+			}
+		case 5:
+			if id, v, err := decodeIDValue(p); err == nil {
+				back = appendID(nil, tEpoch, id, v)
 			}
 		}
 		if back != nil && !bytes.Equal(back[5:], p) {
@@ -139,6 +144,7 @@ func FuzzClientFrames(f *testing.F) {
 	f.Add(appendEvent(nil, 1, 3, 1, "connected", "ok"))
 	f.Add(appendID(nil, tSynced, 1, 3))
 	f.Add(appendID(nil, tGone, 1))
+	f.Add(appendID(nil, tEpoch, 1, 7))
 	f.Add(appendJSON(nil, tNames, []byte(`["n1","n2"]`)))
 	f.Add(appendJSON(nil, tReply, []byte(`{"seq":1,"n":3}`)))
 	f.Add(appendData(nil, 1, 1<<62, 1, []byte("x")))

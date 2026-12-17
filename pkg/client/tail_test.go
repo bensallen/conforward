@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	hist "github.com/bensallen/conforward/pkg/history"
 	"github.com/bensallen/conforward/pkg/ring"
 	"github.com/bensallen/conforward/pkg/wire"
 )
@@ -181,5 +182,48 @@ func TestSplit(t *testing.T) {
 				t.Fatalf("split = %d sets", len(got))
 			}
 		})
+	}
+}
+
+// history serves each node's text as one record an hour ago.
+type history struct{}
+
+func (history) Scan(ctx context.Context, q hist.Query, fn func(hist.Record) error) (hist.Stats, error) {
+	for _, n := range q.Nodes {
+		if err := fn(hist.Record{Node: n, Epoch: 1, Time: time.Now().Add(-time.Hour), Data: []byte("boot " + n + "\npanic " + n + "\n")}); err != nil {
+			return hist.Stats{}, err
+		}
+	}
+	return hist.Stats{}, nil
+}
+
+func (history) Last(context.Context, []hist.Want, int64) (map[string][]hist.Record, hist.Stats, error) {
+	return nil, hist.Stats{}, nil
+}
+
+func TestGrep(t *testing.T) {
+	c := newCluster(t, 2, func(i int, b *backend) {
+		if i == 0 {
+			b.history = history{}
+		}
+	})
+	col := newCollector()
+	var offs []int64
+	err := c.dial("alice", 0).Grep(ctxT(t), "panic", "node[0001,0101]", GrepOptions{Since: time.Now().Add(-2 * time.Hour), Events: col.event},
+		func(r wire.Record) error {
+			offs = append(offs, r.Offset)
+			return col.record(r)
+		})
+	// Instance 1 has no history: its part fails, instance 0's part
+	// succeeds.
+	if err == nil || !strings.Contains(err.Error(), "history is not enabled") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := col.get("node0001"); got != "panic node0001\n" || len(col.data) != 1 || offs[0] != int64(len("boot node0001\n")) {
+		t.Errorf("records %v offsets %v", col.data, offs)
+	}
+	stop := errors.New("stop")
+	if err := c.dial("alice", 0).Grep(ctxT(t), "panic", "node0001", GrepOptions{}, func(wire.Record) error { return stop }); !errors.Is(err, stop) {
+		t.Errorf("callback error: %v", err)
 	}
 }

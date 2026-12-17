@@ -160,6 +160,17 @@ func (c *Client) handle(typ byte, p []byte) error {
 		if ms != nil {
 			ms.apply(typ, e)
 		}
+	case tEpoch:
+		id, epoch, err := decodeIDValue(p)
+		if err != nil {
+			return err
+		}
+		c.mu.Lock()
+		ms := c.byID[id]
+		c.mu.Unlock()
+		if ms != nil {
+			ms.r.SetEpoch(epoch)
+		}
 	case tSynced:
 		id, head, err := decodeSynced(p)
 		if err != nil {

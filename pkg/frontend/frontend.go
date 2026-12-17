@@ -26,6 +26,7 @@ import (
 
 	"github.com/bensallen/conforward/pkg/authz"
 	"github.com/bensallen/conforward/pkg/collector"
+	"github.com/bensallen/conforward/pkg/history"
 	"github.com/bensallen/conforward/pkg/ring"
 	"github.com/bensallen/conforward/pkg/sshauth"
 	"github.com/bensallen/conforward/pkg/wire"
@@ -110,7 +111,25 @@ type Config struct {
 	// MaxHandshakes caps connections not yet authenticated. The server
 	// drops connections over the cap. Default 128.
 	MaxHandshakes int
-	Logger        *slog.Logger
+	// History serves grep, and tail output older than the ring. Nil
+	// disables both.
+	History History
+	// HistoryMaxBytes caps the Kafka bytes one grep reads, and
+	// HistoryMaxTailBytes the Kafka bytes one tail reads.
+	// HistoryMaxReads caps history requests at once, and
+	// HistoryMaxReadsPerUser caps them per user. Defaults 256 MiB,
+	// 32 MiB, 4, 2.
+	HistoryMaxBytes        int64
+	HistoryMaxTailBytes    int64
+	HistoryMaxReads        int
+	HistoryMaxReadsPerUser int
+	Logger                 *slog.Logger
+}
+
+// History reads past console output. *history.Reader implements it.
+type History interface {
+	Scan(ctx context.Context, q history.Query, fn func(history.Record) error) (history.Stats, error)
+	Last(ctx context.Context, wants []history.Want, maxBytes int64) (map[string][]history.Record, history.Stats, error)
 }
 
 // Server serves SSH connections. Create it with New.
@@ -131,6 +150,8 @@ type Server struct {
 	consoles map[string]*attached // by node
 	follows  map[*follow]struct{} // tail -f
 	channels map[string]int       // open channels by user
+	reads    map[string]int       // history reads by user
+	allReads int
 }
 
 // follow is a running tail -f, stopped when the user loses access to any
@@ -184,6 +205,18 @@ func New(cfg Config) (*Server, error) {
 	if cfg.MaxHandshakes <= 0 {
 		cfg.MaxHandshakes = maxHandshakes
 	}
+	if cfg.HistoryMaxBytes <= 0 {
+		cfg.HistoryMaxBytes = 256 << 20
+	}
+	if cfg.HistoryMaxTailBytes <= 0 {
+		cfg.HistoryMaxTailBytes = 32 << 20
+	}
+	if cfg.HistoryMaxReads <= 0 {
+		cfg.HistoryMaxReads = 4
+	}
+	if cfg.HistoryMaxReadsPerUser <= 0 {
+		cfg.HistoryMaxReadsPerUser = 2
+	}
 	s := &Server{
 		cfg:               cfg,
 		log:               cfg.Logger,
@@ -195,6 +228,7 @@ func New(cfg Config) (*Server, error) {
 		consoles:          map[string]*attached{},
 		follows:           map[*follow]struct{}{},
 		channels:          map[string]int{},
+		reads:             map[string]int{},
 	}
 	s.policy.Store(cfg.Policy)
 	s.ssh = &ssh.ServerConfig{

@@ -34,6 +34,15 @@ sinks:
       username: conforward
       password: { credential: kafka-password }
 
+history:
+  enabled: true
+  kafka:
+    tls: { ca_file: /etc/pki/tls/certs/ca.pem }
+    sasl:
+      mechanism: SCRAM-SHA-512
+      username: conforward-ro
+      password: { credential: kafka-ro-password }
+
 console:
   trusted_user_ca_keys: /etc/conforward/user_ca.pub
   policy:

@@ -6,7 +6,8 @@
 // bytes it lost.
 //
 // Bytes have absolute offsets that grow for the life of the Ring. The
-// buffer starts at 4 KiB and doubles up to the configured size, so quiet
+// Ring's epoch, its creation time by default, names that offset space:
+// offsets compare only within one epoch. The buffer starts at 4 KiB and doubles up to the configured size, so quiet
 // consoles use little memory.
 package ring
 
@@ -15,6 +16,7 @@ import (
 	"io"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -65,6 +67,7 @@ func (e *entry) end() int64 { return e.off + e.n }
 type Ring struct {
 	max        int
 	maxEntries int
+	epoch      atomic.Int64
 
 	mu      sync.Mutex
 	buf     []byte
@@ -85,8 +88,17 @@ func New(size int) *Ring {
 	if size < 1 {
 		size = 1
 	}
-	return &Ring{max: size, maxEntries: max(64, size/16)}
+	r := &Ring{max: size, maxEntries: max(64, size/16)}
+	r.epoch.Store(time.Now().UnixNano())
+	return r
 }
+
+// Epoch returns the Ring's epoch.
+func (r *Ring) Epoch() int64 { return r.epoch.Load() }
+
+// SetEpoch sets the Ring's epoch. Mirrors of another Ring use it to take
+// that Ring's epoch.
+func (r *Ring) SetEpoch(e int64) { r.epoch.Store(e) }
 
 func (r *Ring) live() []entry { return r.entries[r.first:] }
 
@@ -318,6 +330,9 @@ func (r *Ring) Cursor(back int) *Cursor {
 
 // Offset returns the absolute offset of the next byte the cursor reads.
 func (c *Cursor) Offset() int64 { return c.off }
+
+// Epoch returns the Ring's epoch.
+func (c *Cursor) Epoch() int64 { return c.r.Epoch() }
 
 func (c *Cursor) unread(e *entry) bool {
 	if e.ev != nil {

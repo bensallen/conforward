@@ -23,7 +23,7 @@ Decisions and open questions are at the end.
   and/or Kafka.
 - Provide an interactive console: multiple users per node, read-only observe
   mode, read-write controlled by per-user/group policy.
-- Provide a Go client library and CLIs (Kafka search/tail, console attach)
+- Provide a Go client library and CLIs (tail, grep, console attach)
   built on that library.
 - Accept nodeset syntax (`github.com/bensallen/nodeset`) everywhere a node
   list is taken.
@@ -46,10 +46,11 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
                  +---------- conforwardd frontend ---|---------------+
                  |  feed client --> mirror rings (on demand)         |
                  |  ssh frontend (x/crypto/ssh server), authz        |
+                 |  history reader (grep, tail) <------------------------ Kafka (read-only)
                  +---------------------------------------------------+
                         ^                         ^
              conforward console (RO/RW)      ssh -p 2222 svc node01
-             conforward logs (Kafka search/tail)
+             conforward tail | grep
 ```
 
 | Package                   | Purpose |
@@ -62,6 +63,7 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
 | `pkg/ring`                | Per-console byte ring with timestamps, events, and absolute offsets |
 | `pkg/sink/file`           | Templated paths, rotation, compression, retention |
 | `pkg/sink/kafka`          | franz-go producer |
+| `pkg/history`             | Kafka reader for grep and tail past the ring |
 | `pkg/frontend`            | Embedded SSH server, authz, session multiplexing |
 | `pkg/feed`                | Collector-to-frontend protocol: server over the rings, client with mirror rings |
 | `pkg/sshauth`             | SSH public key and certificate auth, authorized_keys options, host key |
@@ -70,7 +72,7 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
 | `pkg/client`              | Go client library (SSH transport) |
 | `pkg/shard`               | Node-to-instance assignment (weighted rendezvous hashing) |
 | `cmd/conforwardd`, `internal/daemon` | Collector and frontend processes: flags and signals; wiring of collectors, rings, sinks, feed and frontend; reload |
-| `cmd/conforward`          | User CLI: `console`, `logs`, `status`, `nodes`, and admin commands |
+| `cmd/conforward`          | User CLI: `console`, `tail`, `grep`, `status`, `nodes`, and admin commands |
 | `pkg/mock/...`, `cmd/mockbmc` | Mock BMCs |
 
 ## Collector
@@ -323,9 +325,10 @@ sinks.
 - `conforwardd` (the collector) runs the collectors, the rings, the
   sinks, and the feed server. It holds the BMC and Kafka producer
   credentials.
-- `conforwardd frontend` runs the SSH server, authentication, policy, and
-  the user commands. It runs as its own user. It holds no BMC or Kafka
-  producer credentials.
+- `conforwardd frontend` runs the SSH server, authentication, policy,
+  the user commands, and history reads from Kafka (see History). It runs
+  as its own user. It holds no BMC or Kafka producer credentials. With
+  `history.enabled`, it holds a read-only Kafka principal.
 - The two processes share one `conforward.yaml`. Both load the config and
   the inventory. The frontend uses the inventory for `@group` expansion
   and shard owners, and resolves no secret references. A secret that is
@@ -512,7 +515,7 @@ sinks:
 - One topic, default `conforward.console`. The record key is the host
   name, so each host stays on one partition, in order. The value is the
   console bytes as received. The sink adds no timestamps or markers to the
-  value. Headers: `ts`, `offset`, `instance`, `proto`. Connect and
+  value. Headers: `ts`, `offset`, `epoch`, `instance`, `proto`. Connect and
   disconnect events are separate records with an empty value, an `event`
   header and a `reason` header. Consumers can use or ignore them.
 - Retention and compaction are topic settings. Operators set them.
@@ -525,7 +528,10 @@ sinks:
   the byte count. A Kafka outage never stalls collection or the file sink.
 - `ts` is RFC 3339 with nanoseconds, in UTC. The record timestamp is the
   same time, which Kafka truncates to milliseconds. `offset` is the ring
-  offset of the first byte, so consumers can detect gaps.
+  offset of the first byte, so consumers can detect gaps. `epoch` is the
+  ring's creation time in nanoseconds. Offsets compare only within one
+  epoch: a collector restart or a console moved to another instance
+  starts a new epoch.
 - Measured (10k consoles with one line each, discarding broker): a
   collection pass costs 0.64 µs per record. One core keeps up with 100k
   consoles at 15 records/s each.
@@ -554,7 +560,76 @@ sinks:
 Testing: unit tests run against franz-go's in-process `kfake` broker,
 including SASL and TLS. Integration tests (build tag `kafka`) run against
 the `apache/kafka` image (KRaft) in podman, and use its CLI tools to
-cross-check what the sink wrote.
+cross-check what the sink wrote. `internal/kafkatest` starts the broker.
+
+### History
+
+The frontend reads past output from the Kafka topic for `grep`, and for
+`tail` output older than the ring. History comes from Kafka only. File
+sinks are an archive and are not read. Users get no Kafka credentials:
+the frontend holds a read-only principal.
+
+- `pkg/history.Reader` uses no consumer group and commits nothing. It
+  finds a node's partition with the producer's murmur2 partitioner, so a
+  topic must keep its partition count. It maps times to offsets with
+  ListOffsets, widened by one minute for out-of-order record times, and
+  sends Fetch requests to each partition leader. It reads partitions one
+  at a time. The next fetch waits for the user's channel, so a slow
+  reader slows only its own query.
+- `grep` scans `[since, until)` for the requested nodes. It joins each
+  node's records into lines, across records, and matches each line with
+  the RE2 pattern. A line longer than 64 KiB is matched in pieces. A gap
+  in offsets or a new epoch ends a partial line.
+- `tail` reads history only when the ring holds less than asked. It
+  reads backward from the oldest ring offset in windows that double, up
+  to 1 MiB per partition fetch, until it has enough lines or bytes. When
+  history is busy, fails, or reaches its budget, tail prints a notice and
+  the ring's output.
+- Budgets: each query counts every record it reads, including records of
+  other nodes on the same partitions. `max_scan_bytes` (256 MiB) caps a
+  grep and `max_tail_bytes` (32 MiB) caps a tail. `max_reads` (4) and
+  `max_reads_per_user` (2) cap queries at once. A query over the budget
+  ends with an error (grep) or a notice (tail). Each query logs its
+  user, node count, bytes, records, and duration.
+- Retries: a leader change or a retriable error rereads the layout, up to
+  3 times. Retention that deleted the start of a range moves the query to
+  the start offset.
+
+```yaml
+history:
+  enabled: true
+  kafka:                  # brokers and topic default to sinks.kafka's
+    client_id: conforward-frontend-${HOSTNAME}
+    tls: { ca_file: /etc/pki/tls/certs/ca.pem }
+    sasl:                 # TLS and SASL never default
+      mechanism: SCRAM-SHA-512
+      username: conforward-ro
+      password: { credential: kafka-ro-password }
+  max_scan_bytes: 256MiB
+  max_tail_bytes: 32MiB
+  max_reads: 4
+  max_reads_per_user: 2
+```
+
+Measured (`CONFORWARD_HISTORY_COST=10000 go test -tags kafka -run TestCost
+./pkg/history`; apache/kafka in podman, 64 partitions, 10,000 consoles ×
+200 lines, 2M records, 144 MiB):
+
+| query | read | wall | frontend CPU | Kafka CPU |
+|---|---|---|---|---|
+| tail -n 10, 1 node | 0.5 MiB | 10 ms | 6 ms | 30 ms |
+| tail -n 100, 1 node | 5 MiB | 89 ms | 170 ms | 101 ms |
+| tail -n 10, quiet or never-seen node | 5 MiB | 78 ms | 148 ms | 20–60 ms |
+| tail -n 10, 100 nodes | 27 MiB | 0.5 s | 0.7 s | 0.5 s |
+| grep, all time, 1 node | 5 MiB | 235 ms | 33 ms | 511 ms |
+| grep, 100+ nodes (256 MiB limit) | 256 MiB | 2 s | 2.7 s | 0.4 s |
+
+Kafka's CPU stays under 1 s per query. Most of the cost is the
+frontend decoding records of other nodes on the same partitions. A
+quiet node's tail reads back to the start of the partition or to the
+budget. A key filter in franz-go's batch decoder (proposed upstream as
+`ProcessFetchPartitionOpts.KeepKey`) cuts the frontend's CPU and
+allocations 2–3× for queries over few nodes.
 
 ## Configuration (BMC side)
 
@@ -731,10 +806,15 @@ ssh -p 2222 conforward.example 'tail -n 200 node[01-04]'
 ssh -p 2222 conforward.example help            # all commands
 ```
 
-`tail -n N` prints the last N lines (default 10) of the scrollback that
-the ring holds. `-c N` prints the last N bytes. `-f` then follows. With
-several nodes, each line has the prefix `node: `. A Kafka-backed
-scrollback is a possible later source.
+`tail -n N` prints the last N lines (default 10). `-c N` prints the last
+N bytes. `-f` then follows. Output older than the ring comes from Kafka
+history (see History). With several nodes, each line has the prefix
+`node: `.
+
+`grep [--since T] [--until T] PATTERN NODESET` prints the lines of past
+output that match the RE2 pattern. `--until` defaults to now and
+`--since` to 24 hours before `--until`. T is RFC 3339, `YYYY-MM-DD`, or
+a duration ago (`90m`, `2h`, `7d`).
 
 `conforward console node01` adds escape handling (`~.` detach, `~B`
 break, `~?` help, `~w` who, `~F` takeover), a scrollback replay option and
@@ -850,11 +930,7 @@ s, _ := c.Attach(ctx, "node001", client.AttachOptions{Mode: wire.ModeRO, Replay:
 io.Copy(os.Stdout, s)                       // s implements io.ReadWriteCloser
 s.Break(ctx)
 c.Tail(ctx, "node[001-004]", client.TailOptions{Follow: true}, func(r wire.Record) error { ... })
-
-// Kafka-side reading, no daemon needed:
-r, _ := logs.NewKafkaReader(kcfg)
-for rec := range r.Search(ctx, logs.Query{Nodes: "node[001-004]", Since: t0, Until: t1, Grep: re}) { ... }
-for rec := range r.Tail(ctx, logs.Query{Nodes: "node[001-004]"}) { ... }
+c.Grep(ctx, `panic|MCE`, "node[001-004]", client.GrepOptions{Since: t0}, func(r wire.Record) error { ... })
 ```
 
 The caller supplies the SSH authentication methods and the host key
@@ -865,8 +941,8 @@ Redirects and fan-out:
 
 - `Attach` follows a redirect rejection to the owner, once. A second
   redirect returns a `RedirectError`.
-- `Tail` starts a tail on each owner named by a redirect event from the
-  dialed instance, and merges the records. Calls to the callback do not
+- `Tail` and `Grep` start the command on each owner named by a redirect
+  event from the dialed instance, and merge the records. Calls to the callback do not
   overlap.
 - `Nodes` and the admin commands send the request to the dialed
   instance, then send it again to each owner for that owner's nodes. When
@@ -957,8 +1033,8 @@ websocket frontend can be added with the web UI.
 ## CLIs
 
 - `conforward console [--ro] [--replay SIZE] [-e CHAR] NODE`
-- `conforward logs search NODESET [--since 2h | --from T --to T] [--grep RE] [--source kafka|file]`
-- `conforward logs tail NODESET [--since 5m]`
+- `conforward tail [-n LINES|-c BYTES] [-f] NODESET`
+- `conforward grep [--since T] [--until T] PATTERN NODESET`
 - `conforward nodes NODESET` / `conforward status`
 - Admin: `conforward reconnect|kick NODESET`, `conforward who`
 - `conforwardd [--config /etc/conforward/conforward.yaml] [--check]
@@ -967,12 +1043,9 @@ websocket frontend can be added with the web UI.
   the remaining output.
 - `mockbmc`
 
-Kafka search hashes nodes to partitions with the producer's murmur2
-partitioner. It uses `OffsetsForTimes` for `--since`, reads only those
-partitions and filters by key. The cost scales with the data for the
-requested nodes and time range, not with topic size, if the partition
-count is 64–256. For multi-node queries, each output line has the host as
-a prefix (`node01: ...`). `--raw` is available for one node.
+`tail` and `grep` run in the frontend (see History). The CLI holds no
+Kafka credentials. For multi-node queries, each output line has the host
+as a prefix (`node01: ...`).
 
 ## Credentials
 

@@ -59,11 +59,17 @@ func (c *Config) validate() error {
 			errs.addf("sinks.kafka.brokers: required when kafka is enabled")
 		}
 		errs.add(oneOf("sinks.kafka.compression", k.Compression, "zstd", "lz4", "snappy", "gzip", "none"))
-		if k.TLS != nil {
-			errs.add(c.checkClientTLS("sinks.kafka.tls", k.TLS))
+		errs.add(c.checkKafkaClient("sinks.kafka", k.KafkaClient))
+	}
+
+	h := c.History
+	if h.Enabled {
+		if len(h.Kafka.Brokers) == 0 {
+			errs.addf("history.kafka.brokers: required when history is enabled")
 		}
-		if k.SASL != nil {
-			errs.add(c.checkSASL(k.SASL))
+		errs.add(c.checkKafkaClient("history.kafka", h.Kafka))
+		if h.MaxScanBytes < 1 || h.MaxTailBytes < 1 || h.MaxReads < 1 || h.MaxReadsPerUser < 1 {
+			errs.addf("history: max_scan_bytes, max_tail_bytes, max_reads, and max_reads_per_user must be positive")
 		}
 	}
 
@@ -100,8 +106,18 @@ func (c *Config) checkClientTLS(field string, t *ClientTLS) error {
 	return c.checkSecret(field+".key_file", t.KeyFile)
 }
 
-func (c *Config) checkSASL(s *SASL) error {
-	const field = "sinks.kafka.sasl"
+func (c *Config) checkKafkaClient(field string, k KafkaClient) error {
+	var errs errList
+	if k.TLS != nil {
+		errs.add(c.checkClientTLS(field+".tls", k.TLS))
+	}
+	if k.SASL != nil {
+		errs.add(c.checkSASL(field+".sasl", k.SASL))
+	}
+	return errs.err()
+}
+
+func (c *Config) checkSASL(field string, s *SASL) error {
 	switch s.Mechanism {
 	case "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512":
 		if s.Username == "" || s.Password.IsZero() {
@@ -218,6 +234,7 @@ func FrontendRestartRequired(old, new *Config) []string {
 	out.check("instance", old.Instance, new.Instance)
 	out.check("shard", old.Shard, new.Shard)
 	out.check("feed", old.Feed, new.Feed)
+	out.check("history", old.History, new.History)
 	oc, nc := old.Console, new.Console
 	oc.Policy, nc.Policy = nil, nil
 	if oc.Mode != "off" && nc.Mode != "off" {

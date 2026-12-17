@@ -190,6 +190,11 @@ func TestParseErrors(t *testing.T) {
 		{"sasl oauth plain", "sinks: {kafka: {enabled: true, brokers: [k], sasl: {mechanism: OAUTHBEARER, token: t}}}", "allow_plaintext_secrets"},
 		{"sasl gssapi", "sinks: {kafka: {enabled: true, brokers: [k], sasl: {mechanism: GSSAPI}}}", "gssapi.realm"},
 		{"sasl mech", "sinks: {kafka: {enabled: true, brokers: [k], sasl: {mechanism: NTLM}}}", "sasl.mechanism"},
+		{"history brokers", "history: {enabled: true}", "history.kafka.brokers: required"},
+		{"history sasl", "history: {enabled: true, kafka: {brokers: [k], sasl: {mechanism: NTLM}}}", "history.kafka.sasl.mechanism"},
+		{"history tls", "history: {enabled: true, kafka: {brokers: [k], tls: {cert_file: /c}}}", "history.kafka.tls"},
+		{"history limits", "history: {enabled: true, kafka: {brokers: [k]}, max_reads: -1}", "must be positive"},
+		{"history unknown", "history: {kafka: {compression: zstd}}", "compression"},
 		{"console mode", "console: {mode: maybe, trusted_user_ca_keys: /ca}", "console.mode"},
 		{"feed relative", "feed: {socket: feed.sock}", "feed.socket"},
 		{"feed long", "feed: {socket: /" + strings.Repeat("x", 107) + "}", "feed.socket"},
@@ -359,6 +364,7 @@ func TestRestartRequired(t *testing.T) {
 		{"policy", func(c *Config) { c.Console.Policy = nil }, nil},
 		{"feed", func(c *Config) { c.Feed.Socket = "/run/x.sock" }, []string{"feed"}},
 		{"kafka", func(c *Config) { c.Sinks.Kafka.Brokers = nil }, nil},
+		{"history", func(c *Config) { c.History.MaxReads = 9 }, []string{"history"}},
 	} {
 		changed, _ = Load("testdata/example.yaml")
 		tt.change(changed)
@@ -578,5 +584,36 @@ func TestShard(t *testing.T) {
 	defer func() { hostname = old }()
 	if _, err := parseT(t, "shard: {members: [a]}", nodes); err == nil || !strings.Contains(err.Error(), "set shard.self") {
 		t.Errorf("hostname error: %v", err)
+	}
+}
+
+func TestHistory(t *testing.T) {
+	tests := []struct {
+		name string
+		y    string
+		want History
+	}{
+		{"defaults from sink", "sinks: {kafka: {enabled: true, brokers: [k1, k2], topic: t1, sasl: {mechanism: GSSAPI, username: cf, gssapi: {realm: R, keytab: /kt}}}}\nhistory: {enabled: true}",
+			History{Enabled: true, Kafka: KafkaClient{Brokers: []string{"k1", "k2"}, Topic: "t1", ClientID: "conforward-frontend-cfhost"},
+				MaxScanBytes: 256 << 20, MaxTailBytes: 32 << 20, MaxReads: 4, MaxReadsPerUser: 2}},
+		{"own connection", "history: {enabled: true, max_scan_bytes: 1GiB, max_tail_bytes: 8MiB, max_reads: 9, max_reads_per_user: 3, kafka: {brokers: [h], topic: t2, client_id: 'ro-${HOSTNAME}', sasl: {mechanism: GSSAPI, username: ro, gssapi: {realm: R, keytab: /kt}}}}",
+			History{Enabled: true, Kafka: KafkaClient{Brokers: []string{"h"}, Topic: "t2", ClientID: "ro-cfhost",
+				SASL: func() *SASL {
+					s := &SASL{Mechanism: "GSSAPI", Username: "ro"}
+					s.GSSAPI.Realm, s.GSSAPI.Keytab, s.GSSAPI.ServiceName = "R", "/kt", "kafka"
+					return s
+				}()},
+				MaxScanBytes: 1 << 30, MaxTailBytes: 8 << 20, MaxReads: 9, MaxReadsPerUser: 3}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := parseT(t, tt.y, "n1: {conforward: {enabled: false}}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(c.History, tt.want) {
+				t.Errorf("got %+v %+v, want %+v %+v", c.History, c.History.Kafka.SASL, tt.want, tt.want.Kafka.SASL)
+			}
+		})
 	}
 }

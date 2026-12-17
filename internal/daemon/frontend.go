@@ -16,6 +16,7 @@ import (
 	"github.com/bensallen/conforward/pkg/config"
 	"github.com/bensallen/conforward/pkg/feed"
 	"github.com/bensallen/conforward/pkg/frontend"
+	"github.com/bensallen/conforward/pkg/history"
 	"github.com/bensallen/conforward/pkg/sshauth"
 )
 
@@ -26,7 +27,8 @@ const minExpandLimit = 1 << 16
 
 // Frontend is the frontend process. It serves SSH users and mirrors the
 // collector's consoles over the feed socket. It reads the config and the
-// inventory, but resolves no secrets. Create it with NewFrontend.
+// inventory. It resolves only the history.kafka secrets, never inventory
+// secrets. Create it with NewFrontend.
 type Frontend struct {
 	path    string
 	version string
@@ -36,6 +38,7 @@ type Frontend struct {
 	feed *feed.Client
 	srv  *frontend.Server
 	ln   net.Listener
+	hist *history.Reader // nil without history
 }
 
 // NewFrontend loads the config, creates the SSH server, and listens on
@@ -79,20 +82,36 @@ func NewFrontend(opts Options) (*Frontend, error) {
 		Scrollback: int(cs.Scrollback),
 		Logger:     f.log,
 	})
-	f.srv, err = frontend.New(frontend.Config{
-		HostKey:            key,
-		Auth:               auth.Authenticate,
-		Backend:            mirrors{f},
-		Policy:             cfg.Policy(),
-		RWExclusive:        cs.RWExclusive,
-		MaxChannelsPerConn: cs.MaxChannelsPerConn,
-		MaxChannelsPerUser: cs.MaxChannelsPerUser,
-		Logger:             f.log,
-	})
-	if err != nil {
+	fc := frontend.Config{
+		HostKey:                key,
+		Auth:                   auth.Authenticate,
+		Backend:                mirrors{f},
+		Policy:                 cfg.Policy(),
+		RWExclusive:            cs.RWExclusive,
+		MaxChannelsPerConn:     cs.MaxChannelsPerConn,
+		MaxChannelsPerUser:     cs.MaxChannelsPerUser,
+		HistoryMaxBytes:        int64(cfg.History.MaxScanBytes),
+		HistoryMaxTailBytes:    int64(cfg.History.MaxTailBytes),
+		HistoryMaxReads:        cfg.History.MaxReads,
+		HistoryMaxReadsPerUser: cfg.History.MaxReadsPerUser,
+		Logger:                 f.log,
+	}
+	if cfg.History.Enabled {
+		hc, err := historyConfig(cfg.History.Kafka, f.log)
+		if err != nil {
+			return nil, fmt.Errorf("history.kafka: %w", err)
+		}
+		if f.hist, err = history.New(hc); err != nil {
+			return nil, err
+		}
+		fc.History = f.hist
+	}
+	if f.srv, err = frontend.New(fc); err != nil {
+		f.closeHistory()
 		return nil, err
 	}
 	if f.ln, err = net.Listen("tcp", cs.Listen); err != nil {
+		f.closeHistory()
 		return nil, fmt.Errorf("console.listen: %w", err)
 	}
 	return f, nil
@@ -102,7 +121,16 @@ func NewFrontend(opts Options) (*Frontend, error) {
 func (f *Frontend) Addr() net.Addr { return f.ln.Addr() }
 
 // Close releases what NewFrontend created, for a Frontend that never runs.
-func (f *Frontend) Close() { f.ln.Close() }
+func (f *Frontend) Close() {
+	f.ln.Close()
+	f.closeHistory()
+}
+
+func (f *Frontend) closeHistory() {
+	if f.hist != nil {
+		f.hist.Close()
+	}
+}
 
 // Run connects to the collector and serves SSH until ctx is done or the
 // listener fails. Users connect before the collector does; until then,
@@ -119,6 +147,7 @@ func (f *Frontend) Run(ctx context.Context) error {
 	err := f.srv.Serve(ctx, f.ln)
 	cancel()
 	<-fed
+	f.closeHistory()
 	if err != nil {
 		err = fmt.Errorf("console.listen: %w", err)
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/bensallen/nodeset"
 
 	"github.com/bensallen/conforward/pkg/authz"
+	"github.com/bensallen/conforward/pkg/history"
 	"github.com/bensallen/conforward/pkg/ring"
 	"github.com/bensallen/conforward/pkg/wire"
 )
@@ -89,7 +90,9 @@ func (sp *split) report(ctx context.Context, st *stream) error {
 	return fail(wire.ExitError, "")
 }
 
-// tail prints recent output of each console, then follows them.
+// tail prints recent output of each console, then follows them. Output
+// older than the ring comes from history when the ring holds less than
+// asked.
 func (c *conn) tail(ctx context.Context, st *stream, t wire.Tail) (err error) {
 	nodes, err := c.expand(t.Nodes)
 	if err != nil {
@@ -125,24 +128,48 @@ func (c *conn) tail(ctx context.Context, st *stream, t wire.Tail) (err error) {
 			f()
 		}
 	}()
+	type pending struct {
+		w    *tailWriter
+		cur  *ring.Cursor
+		recs []history.Record
+	}
+	all := make([]pending, 0, len(sp.local))
+	var wants []history.Want
 	for _, n := range sp.local {
 		r, release := consoleRing(sp.consoles[n])
 		releases = append(releases, release)
-		w := &tailWriter{st: st, node: n, prefix: prefix}
-		head := r.Stats().Head
 		back := -1
 		if t.Lines == 0 {
 			back = t.Bytes
 		}
 		cur := r.Cursor(back)
-		if w.snapshot(ctx, cur, head, t) != nil {
+		recs, full := snapshot(cur, r.Stats().Head, t)
+		all = append(all, pending{w: &tailWriter{st: st, node: n, prefix: prefix}, cur: cur, recs: recs})
+		if !full {
+			before := cur.Offset()
+			for _, rec := range recs {
+				if rec.Event == nil {
+					before = rec.Offset
+					break
+				}
+			}
+			wants = append(wants, history.Want{Node: n, Epoch: cur.Epoch(), Before: before, Lines: t.Lines, Bytes: t.Bytes})
+		}
+	}
+	older := c.last(ctx, st, wants)
+	for _, p := range all {
+		recs := p.recs
+		if h := older[p.w.node]; len(h) > 0 {
+			recs = history.Trim(append(h, recs...), t.Lines, t.Bytes)
+		}
+		if p.w.write(ctx, recs) != nil {
 			return nil
 		}
 		if !t.Follow {
-			w.flush()
+			p.w.flush()
 			continue
 		}
-		wg.Go(func() { w.follow(ctx, cur) })
+		wg.Go(func() { p.w.follow(ctx, p.cur) })
 	}
 	if t.Follow {
 		<-ctx.Done()
@@ -150,8 +177,8 @@ func (c *conn) tail(ctx context.Context, st *stream, t wire.Tail) (err error) {
 	return nil
 }
 
-// tailWriter writes one console's output for tail: raw for one node,
-// "node: " prefixed lines for several, or wire.Records on library
+// tailWriter writes one console's output for tail and grep: raw for one
+// node, "node: " prefixed lines for several, or wire.Records on library
 // channels.
 type tailWriter struct {
 	st      *stream
@@ -173,80 +200,58 @@ func (w *tailWriter) record(r wire.Record) error {
 	return err
 }
 
-type chunk struct {
-	off  int64
-	t    time.Time
-	data []byte
-	ev   *ring.Event
-}
-
-// snapshot reads the retained output up to head and writes its tail.
-func (w *tailWriter) snapshot(ctx context.Context, cur *ring.Cursor, head int64, t wire.Tail) error {
-	var chunks []chunk
+// snapshot reads the retained output up to head and returns its tail as
+// t asks. full is false when the ring holds less than t asks.
+func snapshot(cur *ring.Cursor, head int64, t wire.Tail) (recs []history.Record, full bool) {
 	var data []byte
+	epoch := cur.Epoch()
+	start := cur.Offset()
 	for {
 		b, _ := cur.TryRead()
 		if len(b.Entries) == 0 {
 			break
 		}
 		for _, e := range b.Entries {
-			if e.Event != nil {
-				chunks = append(chunks, chunk{off: e.Offset, t: e.Time, ev: e.Event})
-				continue
-			}
-			chunks = append(chunks, chunk{off: e.Offset, t: e.Time, data: bytes.Clone(e.Data)})
+			recs = append(recs, history.Record{Epoch: epoch, Offset: e.Offset, Time: e.Time, Data: bytes.Clone(e.Data), Event: e.Event})
 			data = append(data, e.Data...)
 		}
 		if cur.Offset() >= head {
 			break
 		}
 	}
-	end := cur.Offset()
-	start := end - int64(len(data))
-	if t.Lines > 0 {
-		start = end - int64(len(data)-lastLines(data, t.Lines))
-	} else {
-		start = max(start, end-int64(t.Bytes))
+	if t.Lines == 0 {
+		return history.Trim(recs, t.Lines, t.Bytes), len(data) >= t.Bytes
 	}
-	for _, ch := range chunks {
-		if ch.ev != nil {
-			if ch.off >= start {
-				w.event(ctx, ch.t, ch.ev)
-			}
+	// The ring holds enough lines when a newline precedes the first one,
+	// or when it holds the epoch from its first byte and the line count
+	// is reached.
+	full = history.LastLines(data, t.Lines) > 0
+	if !full && start == 0 {
+		n := bytes.Count(data, []byte{'\n'})
+		if len(data) > 0 && data[len(data)-1] != '\n' {
+			n++
+		}
+		full = n >= t.Lines
+	}
+	return history.Trim(recs, t.Lines, t.Bytes), full
+}
+
+// write writes records.
+func (w *tailWriter) write(ctx context.Context, recs []history.Record) error {
+	for _, r := range recs {
+		if r.Event != nil {
+			w.event(ctx, r.Time, r.Event)
 			continue
 		}
-		cend := ch.off + int64(len(ch.data))
-		if cend <= start {
-			continue
-		}
-		if ch.off < start {
-			ch.data, ch.off = ch.data[start-ch.off:], start
-		}
-		if err := w.data(ch.off, ch.t, ch.data); err != nil {
+		if err := w.data(r.Epoch, r.Offset, r.Time, r.Data); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// lastLines returns the index in data where its last n lines start. A
-// final newline ends the last line rather than starting a new one.
-func lastLines(data []byte, n int) int {
-	i := len(data)
-	if i > 0 && data[i-1] == '\n' {
-		i--
-	}
-	for ; n > 0; n-- {
-		j := bytes.LastIndexByte(data[:i], '\n')
-		if j < 0 {
-			return 0
-		}
-		i = j
-	}
-	return i + 1
-}
-
 func (w *tailWriter) follow(ctx context.Context, cur *ring.Cursor) {
+	epoch := cur.Epoch()
 	for {
 		b, err := cur.Read(ctx)
 		if err != nil {
@@ -261,7 +266,7 @@ func (w *tailWriter) follow(ctx context.Context, cur *ring.Cursor) {
 				w.event(ctx, e.Time, e.Event)
 				continue
 			}
-			if w.data(e.Offset, e.Time, e.Data) != nil {
+			if w.data(epoch, e.Offset, e.Time, e.Data) != nil {
 				return
 			}
 		}
@@ -277,10 +282,10 @@ func (w *tailWriter) event(ctx context.Context, t time.Time, ev *ring.Event) {
 	w.st.event(ctx, e)
 }
 
-func (w *tailWriter) data(off int64, t time.Time, p []byte) error {
+func (w *tailWriter) data(epoch, off int64, t time.Time, p []byte) error {
 	switch {
 	case w.st.lib:
-		return w.record(wire.Record{Node: w.node, Time: t, Offset: off, Data: p})
+		return w.record(wire.Record{Node: w.node, Time: t, Epoch: epoch, Offset: off, Data: p})
 	case !w.prefix:
 		_, err := w.st.Write(p)
 		return err
@@ -308,7 +313,7 @@ func (w *tailWriter) data(off int64, t time.Time, p []byte) error {
 // flush writes a pending partial line.
 func (w *tailWriter) flush() {
 	if w.prefix && !w.st.lib && len(w.partial) > 0 {
-		w.data(0, time.Time{}, []byte{'\n'})
+		w.data(0, 0, time.Time{}, []byte{'\n'})
 	}
 }
 

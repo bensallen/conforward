@@ -163,6 +163,9 @@ func TestMirror(t *testing.T) {
 	if st := r.Stats(); st.Head != 7 {
 		t.Fatalf("mirror head %d after sync, want 7", st.Head)
 	}
+	if r.Epoch() != b.consoles["n1"].r.Epoch() || r.Cursor(0).Epoch() != r.Epoch() {
+		t.Fatalf("mirror epoch %d, want %d", r.Epoch(), b.consoles["n1"].r.Epoch())
+	}
 	cur := r.Cursor(-1)
 	t0 := time.Unix(100, 5)
 	b.consoles["n1"].r.Write(t0, []byte("after\n"))

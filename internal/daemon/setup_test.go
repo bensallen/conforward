@@ -242,6 +242,15 @@ func TestKafkaConfig(t *testing.T) {
 	}
 }
 
+func TestHistoryConfig(t *testing.T) {
+	k := config.KafkaClient{Brokers: []string{"k:1"}, Topic: "t", ClientID: "ro",
+		SASL: &config.SASL{Mechanism: "SCRAM-SHA-256", Username: "ro", Password: secret.Ref{Plain: "pw"}}}
+	hc, err := historyConfig(k, slog.Default())
+	if err != nil || hc.Topic != "t" || hc.ClientID != "ro" || len(hc.Brokers) != 1 || hc.SASL.Name() != "SCRAM-SHA-256" || hc.TLS != nil || hc.Logger == nil {
+		t.Errorf("historyConfig = %+v, %v", hc, err)
+	}
+}
+
 func TestNewErrors(t *testing.T) {
 	e := newEnv(t, "node1", "127.81.6.1", func(c *fleet.Config) { c.Protocols = []fleet.Protocol{fleet.SSH} })
 	e.inventory(map[string]string{"node1": "ssh"})
@@ -281,6 +290,9 @@ func TestNewErrors(t *testing.T) {
 			return strings.Replace(s, "feed: {", "feed: {group: conforward-test-nogroup, ", 1)
 		}, "feed.group"},
 		{"front config", true, func(s string) string { return s + "bogus: 1\n" }, "bogus"},
+		{"history secret", true, func(s string) string {
+			return s + "history: {enabled: true, kafka: {brokers: ['k:1'], sasl: {mechanism: PLAIN, username: u, password: {env: CONFORWARD_TEST_UNSET}}}}\n"
+		}, "history.kafka"},
 		{"host key", true, func(s string) string {
 			return strings.Replace(s, filepath.Join(e.dir, "host_key"), filepath.Join(e.dir, "ro", "host_key"), 1)
 		}, "console.host_key"},

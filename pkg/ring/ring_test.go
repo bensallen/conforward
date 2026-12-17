@@ -124,6 +124,17 @@ func TestNewMinimum(t *testing.T) {
 	}
 }
 
+func TestEpoch(t *testing.T) {
+	a, b := New(0), New(0)
+	if a.Epoch() == 0 || a.Cursor(0).Epoch() != a.Epoch() {
+		t.Fatalf("epoch %d", a.Epoch())
+	}
+	b.SetEpoch(a.Epoch())
+	if b.Cursor(0).Epoch() != a.Epoch() {
+		t.Errorf("SetEpoch: %d, want %d", b.Epoch(), a.Epoch())
+	}
+}
+
 func TestEntryMetadata(t *testing.T) {
 	r := New(64)
 	c := r.Cursor(0)

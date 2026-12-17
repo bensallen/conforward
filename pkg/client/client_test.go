@@ -78,6 +78,7 @@ type backend struct {
 	name     string
 	consoles map[string]*console
 	owners   map[string]string
+	history  frontend.History
 }
 
 func (b *backend) Expand(expr string) ([]string, error) {
@@ -173,7 +174,7 @@ func newCluster(t *testing.T, n int, mod ...func(i int, b *backend)) *cluster {
 		}
 		srv, err := frontend.New(frontend.Config{
 			HostKey: signer(t), Auth: auth, Backend: b, Policy: policy, RWExclusive: true,
-			Groups: func(string) ([]string, error) { return nil, nil }, Logger: quiet,
+			Groups: func(string) ([]string, error) { return nil, nil }, History: b.history, Logger: quiet,
 		})
 		if err != nil {
 			t.Fatal(err)

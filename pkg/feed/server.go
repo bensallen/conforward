@@ -297,6 +297,7 @@ func (c *sconn) subscribe(id uint32, node string) {
 	s := &sub{id: id, node: node, cur: r.Cursor(-1), head: r.Stats().Head}
 	s.unwatch = r.Watch(func() { c.mark(s) })
 	c.subs[id] = s
+	c.queueLocked(func(b []byte) []byte { return appendID(b, tEpoch, id, r.Epoch()) })
 	c.mark(s) // send the retained output
 }
 

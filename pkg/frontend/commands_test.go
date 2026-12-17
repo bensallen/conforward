@@ -15,27 +15,6 @@ import (
 	"github.com/bensallen/conforward/pkg/wire"
 )
 
-func TestLastLines(t *testing.T) {
-	tests := []struct {
-		data string
-		n    int
-		want string
-	}{
-		{"", 3, ""},
-		{"a\nb\nc\n", 2, "b\nc\n"},
-		{"a\nb\nc", 2, "b\nc"},
-		{"a\nb\nc\n", 5, "a\nb\nc\n"},
-		{"a\nb\nc\n", 1, "c\n"},
-		{"\n\n", 1, "\n"},
-		{"abc", 1, "abc"},
-	}
-	for _, tt := range tests {
-		if got := tt.data[lastLines([]byte(tt.data), tt.n):]; got != tt.want {
-			t.Errorf("lastLines(%q, %d) = %q, want %q", tt.data, tt.n, got, tt.want)
-		}
-	}
-}
-
 func TestTail(t *testing.T) {
 	h := newHarness(t, nil)
 	n1, n2 := h.console("node0001"), h.console("node0002")

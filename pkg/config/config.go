@@ -38,6 +38,7 @@ type Config struct {
 	Sinks     Sinks            `yaml:"sinks"`
 	Feed      Feed             `yaml:"feed"`
 	Console   Console          `yaml:"console"`
+	History   History          `yaml:"history"`
 	Admin     Admin            `yaml:"admin"`
 	Metrics   Metrics          `yaml:"metrics"`
 
@@ -140,17 +141,41 @@ type FileSink struct {
 	FlushMaxDelay *Duration `yaml:"flush_max_delay"`
 }
 
+// KafkaClient configures a Kafka connection.
+type KafkaClient struct {
+	Brokers  []string   `yaml:"brokers"`
+	Topic    string     `yaml:"topic"`
+	ClientID string     `yaml:"client_id"`
+	TLS      *ClientTLS `yaml:"tls"`
+	SASL     *SASL      `yaml:"sasl"`
+}
+
 // KafkaSink configures the Kafka producer.
 type KafkaSink struct {
-	Enabled          bool       `yaml:"enabled"`
-	Brokers          []string   `yaml:"brokers"`
-	Topic            string     `yaml:"topic"`
-	ClientID         string     `yaml:"client_id"`
-	TLS              *ClientTLS `yaml:"tls"`
-	SASL             *SASL      `yaml:"sasl"`
-	Compression      string     `yaml:"compression"`
-	Linger           Duration   `yaml:"linger"`
-	MaxBufferedBytes Size       `yaml:"max_buffered_bytes"`
+	Enabled          bool `yaml:"enabled"`
+	KafkaClient      `yaml:",inline"`
+	Compression      string   `yaml:"compression"`
+	Linger           Duration `yaml:"linger"`
+	MaxBufferedBytes Size     `yaml:"max_buffered_bytes"`
+}
+
+// History configures reads of past console output from Kafka in the
+// frontend.
+type History struct {
+	Enabled bool `yaml:"enabled"`
+	// Kafka is the connection. Unset brokers and topic default to
+	// sinks.kafka's. TLS and SASL never default: give the frontend a
+	// read-only principal.
+	Kafka KafkaClient `yaml:"kafka"`
+	// MaxScanBytes caps the Kafka bytes one grep reads. MaxTailBytes
+	// caps the Kafka bytes one tail reads for output older than the
+	// ring.
+	MaxScanBytes Size `yaml:"max_scan_bytes"`
+	MaxTailBytes Size `yaml:"max_tail_bytes"`
+	// MaxReads caps history requests running at once, and
+	// MaxReadsPerUser caps them per user.
+	MaxReads        int `yaml:"max_reads"`
+	MaxReadsPerUser int `yaml:"max_reads_per_user"`
 }
 
 // ClientTLS configures an outbound TLS connection.
@@ -319,6 +344,21 @@ func (c *Config) applyDefaults() {
 	if k.SASL != nil {
 		setDefault(&k.SASL.GSSAPI.ServiceName, "kafka")
 	}
+
+	h := &c.History
+	if len(h.Kafka.Brokers) == 0 {
+		h.Kafka.Brokers = k.Brokers
+	}
+	setDefault(&h.Kafka.Topic, k.Topic)
+	h.Kafka.ClientID = expandHost(h.Kafka.ClientID)
+	setDefault(&h.Kafka.ClientID, "conforward-frontend-"+host)
+	if h.Kafka.SASL != nil {
+		setDefault(&h.Kafka.SASL.GSSAPI.ServiceName, "kafka")
+	}
+	setDefault(&h.MaxScanBytes, 256<<20)
+	setDefault(&h.MaxTailBytes, 32<<20)
+	setDefault(&h.MaxReads, 4)
+	setDefault(&h.MaxReadsPerUser, 2)
 
 	setDefault(&c.Feed.Socket, "/run/conforward/feed.sock")
 

@@ -30,6 +30,7 @@ const (
 	tSynced byte = 4 // id, head
 	tGone   byte = 5 // id
 	tReply  byte = 6 // JSON reply
+	tEpoch  byte = 7 // id, epoch
 
 	// Frontend to collector.
 	tSub   byte = 16 // id, node
@@ -148,15 +149,20 @@ func decodeID(p []byte) (uint32, error) {
 	return binary.BigEndian.Uint32(p), nil
 }
 
-func decodeSynced(p []byte) (uint32, int64, error) {
+// decodeIDValue decodes a frame of an id and an int64.
+func decodeIDValue(p []byte) (uint32, int64, error) {
 	if len(p) != 12 {
 		return 0, 0, errFrame
 	}
-	head := int64(binary.BigEndian.Uint64(p[4:]))
-	if head < 0 {
+	return binary.BigEndian.Uint32(p), int64(binary.BigEndian.Uint64(p[4:])), nil
+}
+
+func decodeSynced(p []byte) (uint32, int64, error) {
+	id, head, err := decodeIDValue(p)
+	if err != nil || head < 0 {
 		return 0, 0, errFrame
 	}
-	return binary.BigEndian.Uint32(p), head, nil
+	return id, head, nil
 }
 
 func appendSub(b []byte, id uint32, node string) []byte {

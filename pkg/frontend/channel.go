@@ -135,6 +135,8 @@ func (c *conn) run(ctx context.Context, st *stream, cmd wire.Command, att *sessi
 		return att.run()
 	case wire.Tail:
 		return c.tail(ctx, st, cmd)
+	case wire.Grep:
+		return c.grep(ctx, st, cmd)
 	case wire.Nodes:
 		return c.nodes(ctx, st, cmd)
 	case wire.Status:
