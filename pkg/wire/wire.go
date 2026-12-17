@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/pflag"
 )
@@ -426,10 +427,10 @@ func parseArgs(name string, args []string) (Command, error) {
 			g.Pattern, g.Nodes = fs.Arg(0), fs.Arg(1)
 			var err error
 			t := now()
-			if g.Since, err = parseTime(*since, t); err != nil {
+			if g.Since, err = ParseTime(*since, t); err != nil {
 				return fmt.Errorf("grep: --since: %w", err)
 			}
-			if g.Until, err = parseTime(*until, t); err != nil {
+			if g.Until, err = ParseTime(*until, t); err != nil {
 				return fmt.Errorf("grep: --until: %w", err)
 			}
 			return nil
@@ -478,9 +479,9 @@ func parseArgs(name string, args []string) (Command, error) {
 
 var now = time.Now
 
-// parseTime parses an RFC 3339 time, a UTC date or date and time, or a
+// ParseTime parses an RFC 3339 time, a UTC date or date and time, or a
 // duration before now with an optional d (24h) unit. Empty is zero.
-func parseTime(s string, now time.Time) (time.Time, error) {
+func ParseTime(s string, now time.Time) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, nil
 	}
@@ -545,6 +546,39 @@ type Event struct {
 	// Owner and Nodes describe a "redirect" event.
 	Owner string `json:"owner,omitempty"`
 	Nodes string `json:"nodes,omitempty"`
+}
+
+// Text returns e as one line of text, with control characters replaced
+// by spaces. Messages can carry BMC or user text.
+func (e Event) Text() string {
+	var msg string
+	switch e.Type {
+	case EventError, EventNotice, EventDenied:
+		msg = e.Message
+	case EventRedirect:
+		msg = fmt.Sprintf("%s is served by %s", e.Node, e.Owner)
+	case EventLost:
+		msg = fmt.Sprintf("%s: %d bytes lost (output too slow)", e.Node, e.Lost)
+	case EventReplayEnd:
+		msg = fmt.Sprintf("%s: end of replay", e.Node)
+	default:
+		msg = e.Node + ": " + e.Type
+		if e.Message != "" {
+			msg += " (" + e.Message + ")"
+		}
+	}
+	return Printable(msg)
+}
+
+// Printable returns s with each rune that is not graphic, including
+// control characters and invalid UTF-8, replaced by a space.
+func Printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || !unicode.IsGraphic(r) {
+			return ' '
+		}
+		return r
+	}, s)
 }
 
 // Event types.

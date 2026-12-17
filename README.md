@@ -30,6 +30,20 @@ keeps EOF on stdin from closing the session.
 Each node gets its own loopback IP starting at `--base-ip` (default
 `127.1.0.1`). Run `mockbmc --help` for the full list of options.
 
+## CLI
+
+`conforward` reads the server's ssh_config settings through `ssh -G`:
+
+```sh
+export CONFORWARD_SERVER=conforward.example       # or -s HOST[:PORT]
+conforward console node0001                        # ~. detaches, ~? for help
+conforward tail -n 50 'node[0001-0004]'
+conforward grep --since 2h panic 'node[0001-0512]'
+conforward --json nodes 'node[0001-0512]'
+```
+
+Run `conforward --help` for all commands.
+
 ## Building
 
 ```sh

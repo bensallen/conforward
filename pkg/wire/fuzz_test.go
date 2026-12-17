@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 )
 
 // checkCommand asserts invariants every accepted command must hold.
@@ -136,6 +137,25 @@ func FuzzParseSize(f *testing.F) {
 		}
 		if n < 0 || n > MaxReplay {
 			t.Fatalf("ParseSize(%q) = %d, out of range", s, n)
+		}
+	})
+}
+
+// FuzzPrintable checks that Printable output holds only graphic runes
+// and keeps the rune count.
+func FuzzPrintable(f *testing.F) {
+	for _, s := range []string{"ok", "\x1b[31m", "\u009b", "\xff\xfe", "\u202e", "tab\there"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		p := Printable(s)
+		if !utf8.ValidString(p) || utf8.RuneCountInString(p) != utf8.RuneCountInString(s) {
+			t.Fatalf("%q -> %q", s, p)
+		}
+		for _, r := range p {
+			if !unicode.IsGraphic(r) {
+				t.Fatalf("%q -> %q has %U", s, p, r)
+			}
 		}
 	})
 }

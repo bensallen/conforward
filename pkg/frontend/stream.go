@@ -3,9 +3,7 @@ package frontend
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
-	"strings"
 	"sync"
 	"time"
 
@@ -159,30 +157,7 @@ func (st *stream) format(e wire.Event) string {
 	if st.pty {
 		nl = "\r\n"
 	}
-	var msg string
-	switch e.Type {
-	case wire.EventError, wire.EventNotice:
-		msg = e.Message
-	case wire.EventRedirect:
-		msg = fmt.Sprintf("%s is served by %s", e.Node, e.Owner)
-	case wire.EventLost:
-		msg = fmt.Sprintf("%s: %d bytes lost (output too slow)", e.Node, e.Lost)
-	case wire.EventReplayEnd:
-		msg = fmt.Sprintf("%s: end of replay", e.Node)
-	default:
-		msg = e.Node + ": " + e.Type
-		if e.Message != "" {
-			msg += " (" + e.Message + ")"
-		}
-	}
-	// Messages can carry BMC or user text. Keep each on one line.
-	msg = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return ' '
-		}
-		return r
-	}, msg)
-	return "[conforward] " + msg + nl
+	return "[conforward] " + e.Text() + nl
 }
 
 // exit flushes queued events, reports the exit status, and closes the

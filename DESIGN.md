@@ -70,6 +70,7 @@ Non-goals for v1: power control, SEL/sensor collection, a web UI.
 | `pkg/wire`                | Frontend commands, channel names, payloads, and replies shared with `pkg/client` |
 | `pkg/authz`               | Policy evaluation (user/group × nodeset → none/ro/rw) |
 | `pkg/client`              | Go client library (SSH transport) |
+| `pkg/sshconfig`           | OpenSSH client settings from `ssh -G`: keys from the agent and files, `known_hosts` host key check |
 | `pkg/shard`               | Node-to-instance assignment (weighted rendezvous hashing) |
 | `cmd/conforwardd`, `internal/daemon` | Collector and frontend processes: flags and signals; wiring of collectors, rings, sinks, feed and frontend; reload |
 | `cmd/conforward`          | User CLI: `console`, `tail`, `grep`, `status`, `nodes`, and admin commands |
@@ -817,7 +818,7 @@ output that match the RE2 pattern. `--until` defaults to now and
 a duration ago (`90m`, `2h`, `7d`).
 
 `conforward console node01` adds escape handling (`~.` detach, `~B`
-break, `~?` help, `~w` who, `~F` takeover), a scrollback replay option and
+break, `~m` ro/rw, `~?` help, `~w` who, `~F` takeover), a scrollback replay option and
 structured error messages. As in ssh, an escape is recognized only
 directly after a newline. `-e CHAR` changes the escape character, and
 `-e none` disables it. When `conforward console` runs inside an ssh
@@ -1032,11 +1033,12 @@ websocket frontend can be added with the web UI.
 
 ## CLIs
 
-- `conforward console [--ro] [--replay SIZE] [-e CHAR] NODE`
+- `conforward console [--ro|--rw] [--replay SIZE] [-e CHAR] NODE`
 - `conforward tail [-n LINES|-c BYTES] [-f] NODESET`
 - `conforward grep [--since T] [--until T] PATTERN NODESET`
-- `conforward nodes NODESET` / `conforward status`
-- Admin: `conforward reconnect|kick NODESET`, `conforward who`
+- `conforward nodes [NODESET]` / `conforward status`
+- Admin: `conforward reconnect|rekey NODESET`,
+  `conforward kick [--user USER] NODESET`, `conforward who [NODESET]`
 - `conforwardd [--config /etc/conforward/conforward.yaml] [--check]
   [--log-level LEVEL] [--log-format json|text] [--version]`. `SIGHUP`
   reloads. `SIGINT` and `SIGTERM` stop the daemon after the sinks write
@@ -1046,6 +1048,39 @@ websocket frontend can be added with the web UI.
 `tail` and `grep` run in the frontend (see History). The CLI holds no
 Kafka credentials. For multi-node queries, each output line has the host
 as a prefix (`node01: ...`).
+
+`conforward` is a thin client on `pkg/client`. It has no config file of
+its own:
+
+- The server is `-s HOST[:PORT]` or `$CONFORWARD_SERVER`. HOST can be an
+  ssh_config `Host` alias.
+- `pkg/sshconfig` runs `ssh -G` for the server, so `Host`, `Match`,
+  `Include` and defaults apply as in ssh. `-F`, `-o`, `-l`, `-p` and `-i`
+  pass to `ssh -G` with the same meaning as in ssh.
+- The CLI uses `HostName`, `User`, `Port`, `IdentityFile`,
+  `CertificateFile`, `IdentitiesOnly`, `IdentityAgent`,
+  `StrictHostKeyChecking`, `UserKnownHostsFile`, `GlobalKnownHostsFile`,
+  `HashKnownHosts`, `HostKeyAlias`, `BatchMode` and `ConnectTimeout`.
+  `ProxyJump` and `ProxyCommand` other than `none` are errors.
+- When ssh_config sets no port, the port is 2222.
+- Authentication offers agent keys first, then `IdentityFile` keys. A
+  certificate is offered before its key. An encrypted key asks for its
+  passphrase on `/dev/tty` only when the server accepts its public key.
+- The host key check follows `StrictHostKeyChecking`: `ask` (the ssh
+  default) prompts on `/dev/tty` and appends accepted keys to the first
+  `UserKnownHostsFile`; `yes` fails on unknown keys; `accept-new` adds
+  them without a prompt; `no` accepts unknown keys. A changed key always
+  fails. Redirect targets get the same check under their own names.
+- Output is aligned tables. `--json` prints one JSON object per line.
+  Server text is printed with control characters replaced by spaces.
+- The exit status is the server's status (0 OK, 1 error, 2 usage,
+  3 redirect, 4 denied, 5 kicked). Admin commands exit 1 when a node
+  fails.
+
+`console` puts the terminal in raw mode. Escapes, after a newline:
+`~.` detach, `~B` break, `~m` toggle ro/rw, `~F` take over as the writer,
+`~w` who (admin), `~?` help, `~~` a literal `~`. Escape commands do not
+end the line, so `~?` then `~.` works.
 
 ## Credentials
 

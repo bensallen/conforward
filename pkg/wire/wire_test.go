@@ -220,3 +220,25 @@ func TestParseSize(t *testing.T) {
 		}
 	}
 }
+
+func TestEventText(t *testing.T) {
+	tests := []struct {
+		e    Event
+		want string
+	}{
+		{Event{Type: EventNotice, Node: "n1", Message: "n1: hi\x1b[2J"}, "n1: hi [2J"},
+		{Event{Type: EventError, Message: "bad\r\nline"}, "bad  line"},
+		{Event{Type: EventDenied, Message: "n1: access denied"}, "n1: access denied"},
+		{Event{Type: EventRedirect, Node: "n1", Owner: "cf2:2222"}, "n1 is served by cf2:2222"},
+		{Event{Type: EventLost, Node: "n1", Lost: 10}, "n1: 10 bytes lost (output too slow)"},
+		{Event{Type: EventReplayEnd, Node: "n1"}, "n1: end of replay"},
+		{Event{Type: EventMode, Node: "n1", Message: "rw"}, "n1: mode (rw)"},
+		{Event{Type: EventConnected, Node: "n1"}, "n1: connected"},
+		{Event{Type: EventNotice, Message: "c1\u009b31m \xff bidi\u202e"}, "c1 31m   bidi "},
+	}
+	for _, tt := range tests {
+		if got := tt.e.Text(); got != tt.want {
+			t.Errorf("%+v: %q, want %q", tt.e, got, tt.want)
+		}
+	}
+}
