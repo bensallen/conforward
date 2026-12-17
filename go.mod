@@ -3,7 +3,7 @@ module github.com/bensallen/conforward
 go 1.27.4
 
 require (
-	github.com/bensallen/node_inventory v0.0.0
+	github.com/bensallen/node_inventory v0.0.0-20261215201656-0590c57b2eb2
 	github.com/bensallen/nodeset v0.0.0-20261214224807-1e67ddf772aa
 	github.com/bougou/go-ipmi v0.9.2
 	github.com/coder/websocket v1.8.16
@@ -37,5 +37,3 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 )
-
-replace github.com/bensallen/node_inventory => ../node_inventory
