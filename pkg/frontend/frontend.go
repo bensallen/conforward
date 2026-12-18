@@ -331,7 +331,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		s.log.Debug("ssh handshake failed", "remote", nc.RemoteAddr(), "err", err)
 		if at.count > 0 {
 			s.audit(AuditAccess, "login_failed", "user", at.user, "remote", nc.RemoteAddr().String(),
-				"attempts", at.count, "keys", at.keys, "err", at.err)
+				"attempts", at.count, "refused", at.refused, "err", at.err)
 		}
 		return
 	}
@@ -345,8 +345,9 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	c := &conn{srv: s, sc: sc, ident: ident, remote: nc.RemoteAddr().String(), cid: connID(sc.SessionID())}
 	c.id = authz.Identity{User: ident.User, Groups: s.groups(ident)}
 	start := s.now()
-	c.audit(AuditAccess, "login", "method", ident.Method, "fingerprint", ident.Fingerprint,
-		"key_id", ident.KeyID, "serial", ident.Serial, "groups", c.id.Groups, "failed_attempts", at.count)
+	c.audit(AuditAccess, "login", "method", ident.Method, "fingerprint", at.accepted,
+		"key_id", ident.KeyID, "serial", ident.Serial, "groups", c.id.Groups,
+		"failed_attempts", at.count, "refused", at.refused)
 	defer func() { c.audit(AuditAccess, "logout", "duration", s.since(start)) }()
 
 	ctx, cancel := context.WithCancel(ctx)

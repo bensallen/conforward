@@ -931,16 +931,20 @@ change.
 | Level | Events |
 |-------|--------|
 | basic | `attach` (node, mode, requested), `detach` (node, duration, bytes_in), `mode`, `takeover` (from), `break` (err), `reconnect`, `kick` (target_user), `rekey` (expr, nodes) |
-| access | `login` (method, fingerprint, key_id, serial, groups, failed_attempts), `logout` (duration), `login_failed` (user, attempts, keys, err), `denied` (command, nodes, mode), `tail` (expr, nodes, lines, bytes, follow), `grep` (expr, nodes, pattern, since, until) |
+| access | `login` (method, fingerprint, key_id, serial, groups, failed_attempts, refused), `logout` (duration), `login_failed` (user, attempts, refused, err), `denied` (command, nodes, mode), `tail` (expr, nodes, lines, bytes, follow), `grep` (expr, nodes, pattern, since, until) |
 | all | `nodes`, `status`, `who` (expr) |
 
 - `duration` is in nanoseconds, as `log/slog` encodes it in JSON.
 - Records hold byte counts, never console input or output. Users type
   passwords at console login prompts.
-- `login_failed` covers one connection that ended without a login. It
-  lists at most 8 refused key fingerprints. Clients probe several keys
-  before one works, so `login` reports the earlier failures as
-  `failed_attempts`.
+- Login records carry SHA256 key fingerprints in the `ssh-keygen -l`
+  format. `fingerprint` is the key the client proved it holds by signing.
+  `refused` lists the keys the server refused, at most 8. For a
+  certificate, both name the certified key, as sshd logs it; `key_id` and
+  `serial` name the certificate.
+- `login_failed` covers one connection that ended without a login.
+  Clients offer several keys before one works, so `login` also reports
+  the earlier failures as `failed_attempts` and `refused`.
 - `denied` records an attach, rw, break or admin command that the policy
   refuses, and the nodes of a tail or grep that the user may not read.
 - The log is as durable as journald. For a central copy, forward

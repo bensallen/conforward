@@ -75,28 +75,45 @@ func (c *conn) auditDenied(cmd string, nodes []string) {
 	}
 }
 
-// maxFailedKeys caps the key fingerprints in a failed login record.
-const maxFailedKeys = 8
+// maxRefusedKeys caps the refused key fingerprints in a login record.
+const maxRefusedKeys = 8
 
-// authAttempts collects one connection's failed authentication attempts.
-// The SSH handshake goroutine is its only user.
+// authAttempts collects one connection's authentication attempts. The
+// SSH handshake goroutine is its only user.
 type authAttempts struct {
 	user  string
-	count int
-	keys  []string
+	count int // failed attempts
 	err   error
+	// refused holds the fingerprints of keys the server refused, and
+	// accepted the fingerprint of the key whose signature it verified.
+	refused  []string
+	accepted string
+}
+
+// fingerprint returns the SHA256 fingerprint of key. For a certificate
+// it is the fingerprint of the certified key, as sshd logs it.
+func fingerprint(key ssh.PublicKey) string {
+	if c, ok := key.(*ssh.Certificate); ok {
+		key = c.Key
+	}
+	return ssh.FingerprintSHA256(key)
 }
 
 // sshConfig returns the server config for one connection, with
-// callbacks that record failed attempts in at.
+// callbacks that record the attempts in at.
 func (s *Server) sshConfig(at *authAttempts) *ssh.ServerConfig {
 	cfg := *s.ssh
 	cfg.PublicKeyCallback = func(cm ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 		p, err := s.cfg.Auth(cm, key)
-		if err != nil && len(at.keys) < maxFailedKeys {
-			at.keys = append(at.keys, ssh.FingerprintSHA256(key))
+		if err != nil && len(at.refused) < maxRefusedKeys {
+			at.refused = append(at.refused, fingerprint(key))
 		}
 		return p, err
+	}
+	// The client has signed with key: it holds the private key.
+	cfg.VerifiedPublicKeyCallback = func(_ ssh.ConnMetadata, key ssh.PublicKey, p *ssh.Permissions, _ string) (*ssh.Permissions, error) {
+		at.accepted = fingerprint(key)
+		return p, nil
 	}
 	// Clients send the "none" method first to list the methods.
 	cfg.AuthLogCallback = func(cm ssh.ConnMetadata, method string, err error) {

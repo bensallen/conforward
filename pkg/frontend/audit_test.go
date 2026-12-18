@@ -2,14 +2,20 @@ package frontend
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/bensallen/conforward/pkg/sshauth"
 
 	"github.com/bensallen/conforward/pkg/wire"
 )
@@ -241,10 +247,12 @@ func TestAuditRecords(t *testing.T) {
 	check("login", map[string]any{"user": "root", "method": "cert"})
 	check("login_failed", map[string]any{"user": "mallory", "attempts": float64(1)})
 
+	fp := ssh.FingerprintSHA256(h.key.PublicKey())
 	lf := sink.find(t, "login_failed")[0]
-	if keys, _ := lf["keys"].([]any); len(keys) != 1 || !strings.HasPrefix(keys[0].(string), "SHA256:") {
-		t.Errorf("login_failed keys %v", lf["keys"])
+	if keys, _ := lf["refused"].([]any); len(keys) != 1 || keys[0] != fp {
+		t.Errorf("login_failed refused %v, want [%s]", lf["refused"], fp)
 	}
+	check("login", map[string]any{"user": "alice", "fingerprint": fp, "failed_attempts": float64(0)})
 	// Every record of a connection carries its ID, and IDs differ.
 	ids := map[string]bool{}
 	for _, r := range sink.find(t, "login") {
@@ -260,6 +268,84 @@ func TestAuditRecords(t *testing.T) {
 		if !ids[r["conn"].(string)] || r["remote"] == "" {
 			t.Errorf("record without a known connection: %v", r)
 		}
+	}
+}
+
+// TestAuditLoginKeys checks the fingerprints in login records: the
+// accepted key, the refused keys, and the certified key of a
+// certificate.
+func TestAuditLoginKeys(t *testing.T) {
+	good, bad := signer(t), signer(t)
+	ca := signer(t)
+	cert := &ssh.Certificate{Key: good.PublicKey(), CertType: ssh.UserCert, ValidPrincipals: []string{"root"},
+		ValidBefore: ssh.CertTimeInfinity, KeyId: "root-cert"}
+	if err := cert.SignCert(rand.Reader, ca); err != nil {
+		t.Fatal(err)
+	}
+	certSigner, err := ssh.NewCertSigner(cert, good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &auditSink{}
+	h := newHarness(t, func(c *Config) {
+		c.Logger, c.AuditLevel = sink.logger(), AuditAccess
+		c.Auth = func(cm ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
+			if _, isCert := k.(*ssh.Certificate); isCert || bytes.Equal(k.Marshal(), good.PublicKey().Marshal()) {
+				return sshauth.Permissions(&sshauth.Identity{User: cm.User(), Method: "key"}), nil
+			}
+			return nil, errors.New("key not authorized")
+		}
+	})
+	dial := func(user string, keys ...ssh.Signer) error {
+		c, err := ssh.Dial("tcp", h.addr, &ssh.ClientConfig{User: user, Auth: []ssh.AuthMethod{ssh.PublicKeys(keys...)},
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+		if err == nil {
+			c.Close()
+		}
+		return err
+	}
+	if err := dial("alice", bad, good); err != nil {
+		t.Fatal(err)
+	}
+	if err := dial("root", certSigner); err != nil {
+		t.Fatal(err)
+	}
+	if err := dial("mallory", bad); err == nil {
+		t.Fatal("bad key accepted")
+	}
+	waitFor(t, "records", func() bool {
+		return len(sink.find(t, "logout")) == 2 && len(sink.find(t, "login_failed")) == 1
+	})
+
+	goodFP, badFP := ssh.FingerprintSHA256(good.PublicKey()), ssh.FingerprintSHA256(bad.PublicKey())
+	want := map[string][2]any{
+		"alice": {goodFP, []any{badFP}},
+		"root":  {goodFP, nil},
+	}
+	for _, r := range sink.find(t, "login") {
+		w := want[r["user"].(string)]
+		if r["fingerprint"] != w[0] || !reflect.DeepEqual(r["refused"], w[1]) {
+			t.Errorf("login %v, want fingerprint %v refused %v", r, w[0], w[1])
+		}
+	}
+	lf := sink.find(t, "login_failed")
+	if len(lf) != 1 || !reflect.DeepEqual(lf[0]["refused"], []any{badFP}) || lf[0]["fingerprint"] != nil {
+		t.Errorf("login_failed %v", lf)
+	}
+}
+
+func TestAuditRefusedKeysCap(t *testing.T) {
+	sink := &auditSink{}
+	h := newHarness(t, func(c *Config) { c.Logger, c.AuditLevel = sink.logger(), AuditAccess })
+	keys := make([]ssh.Signer, maxRefusedKeys+2)
+	for i := range keys {
+		keys[i] = signer(t)
+	}
+	ssh.Dial("tcp", h.addr, &ssh.ClientConfig{User: "mallory", Auth: []ssh.AuthMethod{ssh.PublicKeys(keys...)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+	waitFor(t, "login_failed", func() bool { return len(sink.find(t, "login_failed")) == 1 })
+	if r := sink.find(t, "login_failed")[0]["refused"].([]any); len(r) != maxRefusedKeys {
+		t.Errorf("%d refused keys, want %d", len(r), maxRefusedKeys)
 	}
 }
 
