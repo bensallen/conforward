@@ -8,9 +8,9 @@ Status: the design is agreed. Implementation is in progress.
   `pkg/sink/file`, `pkg/sink/kafka`, `pkg/authz`, `pkg/shard`,
   `pkg/sshauth`, `pkg/frontend`, `pkg/feed`, `pkg/wire`, `pkg/client`,
   `cmd/conforwardd` with `internal/daemon` (collector and frontend
-  processes), and the systemd, sysusers.d and tmpfiles.d files in
-  `packaging/`.
-- Not implemented: metrics and RPM builds.
+  processes), the `conforward` CLI, and the RPM build and packaging files
+  in `packaging/` and `.goreleaser.yaml`.
+- Not implemented: metrics.
 
 Decisions and open questions are at the end.
 
@@ -1255,11 +1255,24 @@ metrics:
   - `conforward` (daemon + CLI + systemd unit + sysusers.d + tmpfiles.d +
     default config marked `%config(noreplace)`)
   - `conforward-mockbmc` (optional)
+- Zig is the C compiler on both architectures, targeting glibc 2.34.
+  This preserves cgo `os/user` in cross-compiled aarch64 RPMs. The resulting
+  binaries require no glibc symbol newer than 2.34.
 - Unit paths are the same on all three distributions. RHEL 10 and
   openSUSE 16 use `sysusers.d`. SLES 15 SP7 supports sysusers too, and the
   package also adds `%pre` fallback scripts. One goreleaser `nfpms` entry
-  per distribution sets the `release` suffix (`.el10`, `.sles15`,
-  `.suse16`).
+  per package and distribution sets the `release` suffix (`.el10`,
+  `.sles15`, `.suse16`).
+- The installed inventory contains one disabled example node. The default
+  config has the console off and passes `--check` with zero consoles. Both
+  the config and inventory are `%config(noreplace)`. Package scripts do not
+  enable or start the units.
+- `make snapshot` builds all artifacts. `make test-rpm` install-tests the
+  native architecture in SLES 15 SP7 BCI, openSUSE Leap 16.0, and RHEL 10
+  UBI containers. It checks users, config access as both service users,
+  permissions, systemd unit syntax, binary execution, idempotent reinstall,
+  config preservation, and removal. Test aarch64 runtime behavior on an
+  aarch64 host.
 - A hand-written `.spec` (vendored Go tarball) for OBS or Koji builds is
   not planned. Add it on request.
 - `packaging/` holds the units and the sysusers.d and tmpfiles.d files:

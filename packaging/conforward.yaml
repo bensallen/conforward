@@ -1,0 +1,13 @@
+# The example inventory has one disabled node. Replace it and set collect
+# to the nodeset for this instance before enabling a sink or the console.
+inventory: /etc/conforward/inventory
+collect: node0001
+
+# Set authorized_keys_file, authorized_keys_command, or trusted_user_ca_keys
+# before changing the console mode to ro or rw.
+console:
+  mode: off
+
+# off | basic | access | all
+audit:
+  level: access

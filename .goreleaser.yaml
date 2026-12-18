@@ -1,0 +1,145 @@
+version: 2
+
+project_name: conforward
+
+# Build artifacts locally. Publish them with the site's chosen repository.
+release:
+  disable: true
+
+before:
+  hooks:
+    - go mod verify
+
+builds:
+  - &binary
+    id: conforwardd
+    main: ./cmd/conforwardd
+    binary: conforwardd
+    goos: [linux]
+    goarch: [amd64, arm64]
+    tags: [netgo]
+    flags: [-trimpath]
+    env:
+      - CGO_ENABLED=1
+      - >-
+        CC=zig cc -target {{ if eq .Arch "amd64" }}x86_64{{ else }}aarch64{{ end }}-linux-gnu.2.34
+      - >-
+        CXX=zig c++ -target {{ if eq .Arch "amd64" }}x86_64{{ else }}aarch64{{ end }}-linux-gnu.2.34
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+  - <<: *binary
+    id: conforward
+    main: ./cmd/conforward
+    binary: conforward
+  - <<: *binary
+    id: mockbmc
+    main: ./cmd/mockbmc
+    binary: mockbmc
+
+archives:
+  - ids: [conforwardd, conforward]
+    formats: [tar.gz]
+    files: [LICENSE, README.md]
+
+nfpms:
+  - &rpm
+    id: conforward-sles15
+    package_name: conforward
+    ids: [conforwardd, conforward]
+    vendor: conforward
+    homepage: https://github.com/bensallen/conforward
+    maintainer: Benjamin S. Allen <bsallen@alcf.anl.gov>
+    description: |-
+      Collect BMC serial consoles and forward them to files and Kafka.
+      Includes the collector, frontend, user CLI, and systemd units.
+    license: BSD-3-Clause
+    formats: [rpm]
+    release: 1.sles15
+    file_name_template: "{{ .ConventionalFileName }}"
+    bindir: /usr/bin
+    contents: &rpm-contents
+      - src: packaging/systemd/conforwardd.service
+        dst: /usr/lib/systemd/system/conforwardd.service
+      - src: packaging/systemd/conforwardd-frontend.service
+        dst: /usr/lib/systemd/system/conforwardd-frontend.service
+      - src: packaging/sysusers.d/conforward.conf
+        dst: /usr/lib/sysusers.d/conforward.conf
+      - src: packaging/tmpfiles.d/conforward.conf
+        dst: /usr/lib/tmpfiles.d/conforward.conf
+      - src: packaging/conforward.yaml
+        dst: /etc/conforward/conforward.yaml
+        type: config|noreplace
+        file_info:
+          mode: 0640
+          owner: root
+          group: conforward-feed
+      - src: packaging/nodes.yaml
+        dst: /etc/conforward/inventory/nodes.yaml
+        type: config|noreplace
+        file_info:
+          mode: 0640
+          owner: root
+          group: conforward-feed
+      - dst: /etc/conforward
+        type: dir
+        file_info:
+          mode: 0750
+          owner: root
+          group: conforward-feed
+      - dst: /etc/conforward/inventory
+        type: dir
+        file_info:
+          mode: 0750
+          owner: root
+          group: conforward-feed
+      - src: README.md
+        dst: /usr/share/doc/conforward/README.md
+      - src: DESIGN.md
+        dst: /usr/share/doc/conforward/DESIGN.md
+      - src: LICENSE
+        dst: /usr/share/licenses/conforward/LICENSE
+    scripts: &rpm-scripts
+      preinstall: packaging/rpm/preinstall.sh
+      postinstall: packaging/rpm/postinstall.sh
+      preremove: packaging/rpm/preremove.sh
+      postremove: packaging/rpm/postremove.sh
+    rpm:
+      summary: BMC serial console collector and user CLI
+      compression: xz
+  - <<: *rpm
+    id: conforward-suse16
+    release: 1.suse16
+  - <<: *rpm
+    id: conforward-el10
+    release: 1.el10
+  - &mock-rpm
+    id: conforward-mockbmc-sles15
+    package_name: conforward-mockbmc
+    ids: [mockbmc]
+    vendor: conforward
+    homepage: https://github.com/bensallen/conforward
+    maintainer: Benjamin S. Allen <bsallen@alcf.anl.gov>
+    description: Mock BMC consoles for testing conforward.
+    license: BSD-3-Clause
+    formats: [rpm]
+    release: 1.sles15
+    file_name_template: "{{ .ConventionalFileName }}"
+    bindir: /usr/bin
+    contents: &mock-contents
+      - src: README.md
+        dst: /usr/share/doc/conforward-mockbmc/README.md
+      - src: LICENSE
+        dst: /usr/share/licenses/conforward-mockbmc/LICENSE
+    rpm:
+      summary: Mock BMC consoles for testing conforward
+      compression: xz
+  - <<: *mock-rpm
+    id: conforward-mockbmc-suse16
+    release: 1.suse16
+  - <<: *mock-rpm
+    id: conforward-mockbmc-el10
+    release: 1.el10
+
+checksum:
+  name_template: checksums.txt

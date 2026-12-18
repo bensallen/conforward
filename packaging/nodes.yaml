@@ -1,0 +1,10 @@
+# Example node_inventory entry. No collector starts while enabled is false.
+# See DESIGN.md and /usr/share/doc/conforward/DESIGN.md for the full schema.
+node0001:
+  bmc: bmc1
+  conforward:
+    enabled: false
+  # ssh:
+  #   user: ADMIN
+  #   password: {credential: bmc-password}
+  #   host_key_check: tofu
