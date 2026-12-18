@@ -890,6 +890,21 @@ writers go to the collector's input. By default several writers are
 allowed, as in conman. With `rw_exclusive`, the first writer wins and the
 others observe. `~F` forces a takeover if policy allows.
 
+Input and the `~m`, `~F` and `~B` escapes are not ordered against each
+other. Keystrokes are channel data, and escapes are channel requests,
+which the server handles on another goroutine. The client waits for the
+reply to an escape, so input typed after an escape arrives after it.
+Input sent just before an escape can arrive after it:
+
+- Keys typed just before `~m` (rw to ro) can be dropped as read-only.
+- A break from `~B` can reach the console before the keys typed just
+  before it.
+- Keys a writer sends while another user takes over can be sent or
+  dropped.
+
+Wait for typed input to echo before an escape. Plain `ssh` sessions
+have no mode escapes, and OpenSSH's `~B` has the same race.
+
 ### Admin commands
 
 Users in `admin.groups` or `admin.users` can run these commands. They are
