@@ -914,9 +914,10 @@ override, and reload.
 ### Audit
 
 The frontend writes audit records to its log, with the attribute
-`log=audit`. They go to journald with the other log lines. Select them
-with `jq 'select(.log == "audit")'` on `journalctl -o cat`. The record
-message is the event name. Records that come from a connection have
+`log=audit`. They go to journald with the other log lines (see
+Observability). Select them with `journalctl LOG=audit`, or with
+`jq 'select(.log == "audit")'` on JSON output. The record message is
+the event name. Records that come from a connection have
 `user`, `remote` and `conn`. `conn` is the first 8 bytes of the SSH
 session ID in hex, and it links the records of one connection.
 
@@ -934,7 +935,9 @@ change.
 | access | `login` (method, fingerprint, key_id, serial, groups, failed_attempts, refused), `logout` (duration), `login_failed` (user, attempts, refused, err), `denied` (command, nodes, mode), `tail` (expr, nodes, lines, bytes, follow), `grep` (expr, nodes, pattern, since, until) |
 | all | `nodes`, `status`, `who` (expr) |
 
-- `duration` is in nanoseconds, as `log/slog` encodes it in JSON.
+- `duration` is in nanoseconds in JSON output and in microseconds in
+  the journal `DURATION` field. The journal message shows it as text,
+  for example `1.5s`.
 - Records hold byte counts, never console input or output. Users type
   passwords at console login prompts.
 - Login records carry SHA256 key fingerprints in the `ssh-keygen -l`
@@ -1076,7 +1079,7 @@ websocket frontend can be added with the web UI.
 - Admin: `conforward reconnect|rekey NODESET`,
   `conforward kick [--user USER] NODESET`, `conforward who [NODESET]`
 - `conforwardd [--config /etc/conforward/conforward.yaml] [--check]
-  [--log-level LEVEL] [--log-format json|text] [--version]`. `SIGHUP`
+  [--log-level LEVEL] [--log-format json|text|journal] [--version]`. `SIGHUP`
   reloads. `SIGINT` and `SIGTERM` stop the daemon after the sinks write
   the remaining output.
 - `mockbmc`
@@ -1172,8 +1175,24 @@ metrics:
 - The SSH frontend (console and admin commands) listens on all interfaces
   by default (`:2222`). SSH authentication and policy control access, not
   the bind address.
-- Structured logs through `log/slog`, as JSON to journald. Audit records
-  share this stream (see Audit).
+- Structured logs through `log/slog`. Audit records share this stream
+  (see Audit). `--log-format` selects the output:
+  - `journal`, the default in the systemd units, sends each record to
+    journald over its native socket (`github.com/systemd/slog-journal`).
+    The slog level sets `PRIORITY`, so `journalctl -p warning` works.
+    Each attribute becomes a field. The key becomes upper case, other
+    runes outside A-Z and 0-9 become `_`, and keys that journald
+    reserves get the prefix `X_`. For example,
+    `journalctl -u conforwardd-frontend LOG=audit USER=alice`.
+    `MESSAGE` holds the record message and its attributes as
+    `key=value`, so plain `journalctl` output is readable:
+    `login log=audit user=alice remote=10.1.2.3:51938 method=key fingerprint=SHA256:…`.
+    Values with spaces, quotes or control characters are quoted, so a
+    value cannot forge a line. When the journald socket does not exist,
+    the daemon logs a warning and uses `text` on stderr.
+  - `json` (the command-line default) writes one JSON object per line to
+    stderr, for log collectors that parse JSON.
+  - `text` writes `key=value` lines to stderr.
 
 ## Profiling and benchmarks
 

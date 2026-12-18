@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/bensallen/conforward/internal/daemon"
+	"github.com/bensallen/conforward/internal/journal"
 	"github.com/bensallen/conforward/pkg/config"
 )
 
@@ -43,7 +44,7 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	fs.BoolVar(&o.check, "check", false, "validate the config and inventory, then exit")
 	fs.BoolVar(&o.version, "version", false, "print the version and exit")
 	fs.StringVar(&o.logLevel, "log-level", "info", "log level: debug, info, warn, or error")
-	fs.StringVar(&o.logFormat, "log-format", "json", "log format: json or text")
+	fs.StringVar(&o.logFormat, "log-format", "json", "log format: json, text, or journal")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
@@ -52,6 +53,8 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	}
 	return o, nil
 }
+
+var newJournal = journal.New
 
 func newLogger(o *options, w io.Writer) (*slog.Logger, error) {
 	var level slog.Level
@@ -64,8 +67,19 @@ func newLogger(o *options, w io.Writer) (*slog.Logger, error) {
 		return slog.New(slog.NewJSONHandler(w, ho)), nil
 	case "text":
 		return slog.New(slog.NewTextHandler(w, ho)), nil
+	case "journal":
+		h, err := newJournal(level)
+		if errors.Is(err, journal.ErrNoJournal) {
+			log := slog.New(slog.NewTextHandler(w, ho))
+			log.Warn("journald is not running; logging text to stderr")
+			return log, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("--log-format journal: %w", err)
+		}
+		return slog.New(h), nil
 	}
-	return nil, fmt.Errorf("--log-format %q: want json or text", o.logFormat)
+	return nil, fmt.Errorf("--log-format %q: want json, text, or journal", o.logFormat)
 }
 
 // process is a Daemon or a Frontend.

@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +15,8 @@ import (
 	"time"
 
 	"github.com/spf13/pflag"
+
+	"github.com/bensallen/conforward/internal/journal"
 )
 
 // writeConfig writes a minimal config with the console off and no nodes
@@ -162,4 +167,36 @@ func (s *syncBuf) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+func TestNewLoggerJournal(t *testing.T) {
+	defer func(f func(slog.Leveler) (slog.Handler, error)) { newJournal = f }(newJournal)
+	errX := errors.New("x")
+	tests := []struct {
+		name    string
+		h       slog.Handler
+		err     error
+		wantErr error
+		wantOut string
+	}{
+		{"running", slog.NewJSONHandler(io.Discard, nil), nil, nil, ""},
+		{"no journald", nil, journal.ErrNoJournal, nil, "journald is not running"},
+		{"error", nil, errX, errX, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newJournal = func(slog.Leveler) (slog.Handler, error) { return tt.h, tt.err }
+			var out bytes.Buffer
+			log, err := newLogger(&options{logLevel: "info", logFormat: "journal"}, &out)
+			if !errors.Is(err, tt.wantErr) || (err == nil) != (log != nil) {
+				t.Fatalf("newLogger: %v, %v", log, err)
+			}
+			if tt.h != nil && log.Handler() != tt.h {
+				t.Error("handler not used")
+			}
+			if !strings.Contains(out.String(), tt.wantOut) {
+				t.Errorf("output %q, want %q", out.String(), tt.wantOut)
+			}
+		})
+	}
 }
