@@ -10,8 +10,7 @@ Status: the design is agreed. Implementation is in progress.
   `cmd/conforwardd` with `internal/daemon` (collector and frontend
   processes), and the systemd, sysusers.d and tmpfiles.d files in
   `packaging/`.
-- Not implemented: `cmd/conforward`, the Kafka log reader, metrics, audit
-  and RPM builds.
+- Not implemented: metrics and RPM builds.
 
 Decisions and open questions are at the end.
 
@@ -883,10 +882,8 @@ admin:
 The most permissive matching rule wins, capped by `mode`. The daemon
 expands rule nodesets, including inventory `@groups`, when the config
 loads or reloads. A check scans the rules with a binary search per rule:
-0.8 µs for 50 rules over 100k nodes, with no allocations. The audit log
-records every attach, detach, RW keystroke session and break, with user,
-node, access, duration and bytes in. An optional Kafka audit topic can
-receive the same records.
+0.8 µs for 50 rules over 100k nodes, with no allocations. The frontend
+writes audit records (see Audit).
 
 Multiple users: all viewers read from the same ring. Keystrokes from RW
 writers go to the collector's input. By default several writers are
@@ -898,7 +895,7 @@ others observe. `~F` forces a takeover if policy allows.
 Users in `admin.groups` or `admin.users` can run these commands. They are
 control commands on the same SSH connection: exec for plain ssh, one
 channel per command for the library. They take nodesets. The audit log
-records each one.
+records each one (see Audit).
 
 | Command | Effect |
 |---------|--------|
@@ -913,6 +910,41 @@ Admin rights do not give console access. Console access comes only from
 There is no runtime state outside the config files. To stop collecting a
 node, remove it from the config, or set `enabled: false` on a group or
 override, and reload.
+
+### Audit
+
+The frontend writes audit records to its log, with the attribute
+`log=audit`. They go to journald with the other log lines. Select them
+with `jq 'select(.log == "audit")'` on `journalctl -o cat`. The record
+message is the event name. Records that come from a connection have
+`user`, `remote` and `conn`. `conn` is the first 8 bytes of the SSH
+session ID in hex, and it links the records of one connection.
+
+```yaml
+audit:
+  level: access   # off, basic, access (default), or all
+```
+
+Each level includes the levels before it. A reload applies a level
+change.
+
+| Level | Events |
+|-------|--------|
+| basic | `attach` (node, mode, requested), `detach` (node, duration, bytes_in), `mode`, `takeover` (from), `break` (err), `reconnect`, `kick` (target_user), `rekey` (expr, nodes) |
+| access | `login` (method, fingerprint, key_id, serial, groups, failed_attempts), `logout` (duration), `login_failed` (user, attempts, keys, err), `denied` (command, nodes, mode), `tail` (expr, nodes, lines, bytes, follow), `grep` (expr, nodes, pattern, since, until) |
+| all | `nodes`, `status`, `who` (expr) |
+
+- `duration` is in nanoseconds, as `log/slog` encodes it in JSON.
+- Records hold byte counts, never console input or output. Users type
+  passwords at console login prompts.
+- `login_failed` covers one connection that ended without a login. It
+  lists at most 8 refused key fingerprints. Clients probe several keys
+  before one works, so `login` reports the earlier failures as
+  `failed_attempts`.
+- `denied` records an attach, rw, break or admin command that the policy
+  refuses, and the nodes of a tail or grep that the user may not read.
+- The log is as durable as journald. For a central copy, forward
+  journald.
 
 ## Client library (`pkg/client`)
 
@@ -1136,7 +1168,8 @@ metrics:
 - The SSH frontend (console and admin commands) listens on all interfaces
   by default (`:2222`). SSH authentication and policy control access, not
   the bind address.
-- Structured logs through `log/slog`, as JSON to journald.
+- Structured logs through `log/slog`, as JSON to journald. Audit records
+  share this stream (see Audit).
 
 ## Profiling and benchmarks
 

@@ -36,7 +36,7 @@ type session struct {
 func (c *conn) prepareAttach(a wire.Attach) (*session, error) {
 	acc := c.srv.policy.Load().Access(c.id, a.Node)
 	if acc == authz.None || (a.Mode == wire.ModeRW && acc < authz.RW) {
-		c.srv.log.Info("console access denied", "user", c.id.User, "node", a.Node, "mode", a.Mode, "remote", c.remote)
+		c.audit(AuditAccess, "denied", "command", "attach", "nodes", a.Node, "mode", a.Mode)
 		return nil, fail(wire.ExitDenied, "%s: access denied", a.Node)
 	}
 	loc := c.srv.cfg.Backend.Locate(a.Node)
@@ -82,7 +82,13 @@ func (ss *session) register(ctx context.Context, st *stream) {
 		st.event(ss.ctx, wire.Event{Type: wire.EventNotice, Node: ss.node,
 			Message: ss.node + ": " + writer + " is writing; attached read-only, take over to write"})
 	}
-	s.log.Info("console attach", "user", ss.c.id.User, "node", ss.node, "mode", ss.mode(), "remote", ss.c.remote)
+	if ss.c.srv.Auditing(AuditBasic) {
+		want := string(ss.want)
+		if ss.want == wire.ModeAuto {
+			want = "auto"
+		}
+		ss.c.audit(AuditBasic, "attach", "node", ss.node, "mode", ss.mode(), "requested", want)
+	}
 }
 
 func (ss *session) mode() wire.Mode {
@@ -124,8 +130,7 @@ func (ss *session) unregister() {
 		}
 	}
 	s.mu.Unlock()
-	s.log.Info("console detach", "user", ss.c.id.User, "node", ss.node, "remote", ss.c.remote,
-		"duration", s.now().Sub(ss.since).Round(time.Millisecond), "bytes_in", ss.in.Load())
+	ss.c.audit(AuditBasic, "detach", "node", ss.node, "duration", s.since(ss.since), "bytes_in", ss.in.Load())
 }
 
 // stop ends the session with an exit status.
@@ -224,13 +229,14 @@ func (ss *session) input() {
 // sendBreak sends a serial break. It needs rw.
 func (ss *session) sendBreak(ctx context.Context) error {
 	if !ss.rw.Load() {
+		ss.c.audit(AuditAccess, "denied", "command", "break", "nodes", ss.node)
 		ss.notice("read-only, break ignored")
 		return errors.New("read-only")
 	}
 	ctx, cancel := context.WithTimeout(ctx, breakTimeout)
 	defer cancel()
 	err := ss.console.Break(ctx)
-	ss.c.srv.log.Info("console break", "user", ss.c.id.User, "node", ss.node, "remote", ss.c.remote, "err", err)
+	ss.c.audit(AuditBasic, "break", "node", ss.node, "err", err)
 	if err != nil {
 		ss.notice("break failed: " + err.Error())
 	}
@@ -254,9 +260,11 @@ func (ss *session) changeMode(m wire.Mode, force bool) error {
 		return errors.New("bad mode")
 	}
 	if m == wire.ModeRW && s.policy.Load().Access(ss.c.id, ss.node) < authz.RW {
+		ss.c.audit(AuditAccess, "denied", "command", "mode", "nodes", ss.node, "mode", m)
 		ss.notice("rw access denied")
 		return errors.New("denied")
 	}
+	demoted := ""
 	s.mu.Lock()
 	a := s.consoles[ss.node]
 	if a == nil || ss.ctx.Err() != nil {
@@ -270,6 +278,7 @@ func (ss *session) changeMode(m wire.Mode, force bool) error {
 			return errors.New("busy")
 		}
 		old := a.writer
+		demoted = old.c.id.User
 		s.setWriterLocked(a, old, false)
 		old.notice("taken over by " + ss.c.id.User + "; now read-only")
 		old.st.tryEvent(wire.Event{Type: wire.EventMode, Node: old.node, Message: string(wire.ModeRO)})
@@ -278,7 +287,11 @@ func (ss *session) changeMode(m wire.Mode, force bool) error {
 	s.broadcastLocked(a, ss, ss.c.id.User+" is now "+string(m))
 	s.mu.Unlock()
 	ss.st.event(ss.ctx, wire.Event{Type: wire.EventMode, Node: ss.node, Message: string(m)})
-	s.log.Info("console mode", "user", ss.c.id.User, "node", ss.node, "mode", m, "takeover", force, "remote", ss.c.remote)
+	if force {
+		ss.c.audit(AuditBasic, "takeover", "node", ss.node, "from", demoted)
+	} else {
+		ss.c.audit(AuditBasic, "mode", "node", ss.node, "mode", m)
+	}
 	return nil
 }
 

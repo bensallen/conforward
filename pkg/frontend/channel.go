@@ -144,16 +144,16 @@ func (c *conn) run(ctx context.Context, st *stream, cmd wire.Command, att *sessi
 	case wire.Who:
 		return c.who(st, cmd)
 	case wire.Reconnect:
-		return c.admin(ctx, st, "reconnect", cmd.Nodes, func(n string, loc Location) wire.Result {
+		return c.admin(ctx, st, "reconnect", cmd.Nodes, nil, func(n string, loc Location) wire.Result {
 			loc.Console.Reconnect()
 			return wire.Result{Node: n}
 		})
 	case wire.Kick:
-		return c.admin(ctx, st, "kick", cmd.Nodes, func(n string, _ Location) wire.Result {
+		return c.admin(ctx, st, "kick", cmd.Nodes, []any{"target_user", cmd.User}, func(n string, _ Location) wire.Result {
 			return wire.Result{Node: n, Count: c.srv.kick(n, cmd.User, c.id.User)}
 		})
 	case wire.Rekey:
-		return c.admin(ctx, st, "rekey", cmd.Nodes, func(n string, _ Location) wire.Result {
+		return c.admin(ctx, st, "rekey", cmd.Nodes, nil, func(n string, _ Location) wire.Result {
 			r := wire.Result{Node: n}
 			if err := c.srv.cfg.Backend.Rekey(n); err != nil {
 				r.Error = err.Error()

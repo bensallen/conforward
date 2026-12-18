@@ -170,7 +170,7 @@ func TestHandlersClientGone(t *testing.T) {
 		{"nodes", func(ctx context.Context, st *stream) error { return root.nodes(ctx, st, wire.Nodes{}) }},
 		{"who", func(_ context.Context, st *stream) error { return root.who(st, wire.Who{}) }},
 		{"admin", func(ctx context.Context, st *stream) error {
-			return root.admin(ctx, st, "rekey", "node0001", func(n string, _ Location) wire.Result { return wire.Result{Node: n} })
+			return root.admin(ctx, st, "rekey", "node0001", nil, func(n string, _ Location) wire.Result { return wire.Result{Node: n} })
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

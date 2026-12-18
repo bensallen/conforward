@@ -94,6 +94,7 @@ func NewFrontend(opts Options) (*Frontend, error) {
 		HistoryMaxTailBytes:    int64(cfg.History.MaxTailBytes),
 		HistoryMaxReads:        cfg.History.MaxReads,
 		HistoryMaxReadsPerUser: cfg.History.MaxReadsPerUser,
+		AuditLevel:             auditLevel(cfg),
 		Logger:                 f.log,
 	}
 	if cfg.History.Enabled {
@@ -155,9 +156,10 @@ func (f *Frontend) Run(ctx context.Context) error {
 	return err
 }
 
-// Reload reads the config again and applies the policy. An invalid
-// config, or one that changes shard, leaves the running config in
-// effect. Other settings that need a restart are logged and ignored.
+// Reload reads the config again and applies the policy and the audit
+// level. An invalid config, or one that changes shard, leaves the
+// running config in effect. Other settings that need a restart are
+// logged and ignored.
 func (f *Frontend) Reload() error {
 	nc, err := config.Load(f.path)
 	if err != nil {
@@ -175,8 +177,16 @@ func (f *Frontend) Reload() error {
 	}
 	f.cfg.Store(nc)
 	f.srv.SetPolicy(nc.Policy())
+	f.srv.SetAuditLevel(auditLevel(nc))
 	f.log.Info("config reloaded")
 	return nil
+}
+
+// auditLevel returns the config's audit level, which config.Load has
+// validated.
+func auditLevel(c *config.Config) frontend.AuditLevel {
+	l, _ := frontend.ParseAuditLevel(c.Audit.Level)
+	return l
 }
 
 // mirrors is the Frontend's frontend.Backend.

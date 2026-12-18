@@ -9,6 +9,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/bensallen/nodeset"
+
 	"github.com/bensallen/conforward/pkg/history"
 	"github.com/bensallen/conforward/pkg/wire"
 )
@@ -87,6 +89,7 @@ func (c *conn) grep(ctx context.Context, st *stream, g wire.Grep) error {
 		return err
 	}
 	sp := c.split(nodes)
+	c.auditDenied("grep", sp.denied)
 	if err := sp.report(ctx, st); err != nil {
 		return err
 	}
@@ -106,6 +109,10 @@ func (c *conn) grep(ctx context.Context, st *stream, g wire.Grep) error {
 		return fail(wire.ExitError, "grep: too many history reads; try again later")
 	}
 	defer release()
+	if c.srv.Auditing(AuditAccess) {
+		c.audit(AuditAccess, "grep", "expr", g.Nodes, "nodes", nodeset.New(sp.local...).String(),
+			"pattern", g.Pattern, "since", since, "until", until)
+	}
 	lines := map[string]*lineBuf{}
 	prefix := len(nodes) > 1
 	var werr error // a write error: the client is gone

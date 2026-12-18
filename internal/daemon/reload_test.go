@@ -14,6 +14,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/bensallen/conforward/pkg/collector"
+	"github.com/bensallen/conforward/pkg/frontend"
 )
 
 func TestReload(t *testing.T) {
@@ -213,14 +214,22 @@ func TestFrontendReload(t *testing.T) {
 		t.Fatalf("nodes after rejected reloads: %v", err)
 	}
 
-	// Alice loses console access. A listen change needs a restart.
+	// Alice loses console access, and the audit level changes. A listen
+	// change needs a restart.
+	if !f.srv.Auditing(frontend.AuditAccess) || f.srv.Auditing(frontend.AuditAll) {
+		t.Error("default audit level is not access")
+	}
 	s := strings.Replace(string(base), "users: [alice], access: rw", "users: [bob], access: rw", 1)
-	e.write("conforward.yaml", strings.Replace(s, "127.0.0.1:0", "127.0.0.1:1", 1))
+	s = strings.Replace(s, "127.0.0.1:0", "127.0.0.1:1", 1) + "audit: {level: all}\n"
+	e.write("conforward.yaml", s)
 	if err := f.Reload(); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(e.logs.String(), "setting=console") {
 		t.Error("no restart warning for console")
+	}
+	if !f.srv.Auditing(frontend.AuditAll) {
+		t.Error("reload did not apply the audit level")
 	}
 	if out, err := e.ssh(d, "tail -n 1 node1"); err == nil {
 		t.Errorf("tail after revoke = %q", out)

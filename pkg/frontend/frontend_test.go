@@ -266,6 +266,7 @@ type result struct {
 func (h *harness) run(user, cmd string) result {
 	h.t.Helper()
 	c := h.dial(user)
+	defer c.Close()
 	s, err := c.NewSession()
 	if err != nil {
 		h.t.Fatal(err)

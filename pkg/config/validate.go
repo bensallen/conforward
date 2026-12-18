@@ -90,6 +90,8 @@ func (c *Config) validate() error {
 		}
 	}
 
+	errs.add(oneOf("audit.level", c.Audit.Level, "off", "basic", "access", "all"))
+
 	if t := c.Metrics.TLS; t != nil {
 		if t.CertFile == "" || t.KeyFile.IsZero() {
 			errs.addf("metrics.tls: cert_file and key_file are required")
@@ -228,7 +230,8 @@ func RestartRequired(old, new *Config) []string {
 
 // FrontendRestartRequired lists frontend settings that differ between
 // old and new but only take effect on restart. A reload applies the
-// policy, the admin lists, and changes between ro and rw.
+// policy, the admin lists, the audit level, and changes between ro and
+// rw.
 func FrontendRestartRequired(old, new *Config) []string {
 	var out changes
 	out.check("instance", old.Instance, new.Instance)

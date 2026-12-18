@@ -197,6 +197,8 @@ func TestParseErrors(t *testing.T) {
 		{"history unknown", "history: {kafka: {compression: zstd}}", "compression"},
 		{"console mode", "console: {mode: maybe, trusted_user_ca_keys: /ca}", "console.mode"},
 		{"feed relative", "feed: {socket: feed.sock}", "feed.socket"},
+		{"audit level", "audit: {level: verbose}", "audit.level"},
+		{"audit unknown", "audit: {file: /a}", "file"},
 		{"feed long", "feed: {socket: /" + strings.Repeat("x", 107) + "}", "feed.socket"},
 		{"policy access", "console: {mode: rw, authorized_keys_file: /a, policy: [{nodes: '*', users: [a], access: admin}]}", "access"},
 		{"policy who", "console: {mode: rw, authorized_keys_file: /a, policy: [{nodes: '*', access: ro}]}", "needs users or groups"},

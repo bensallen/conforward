@@ -66,7 +66,7 @@ func FuzzConnection(f *testing.F) {
 	for _, n := range []string{"node0001", "node0002", "node0003"} {
 		fh.recs[n] = lines(1, "history "+secret, 3)
 	}
-	h := newTunedHarness(f, func(c *Config) { c.History = fh }, func(s *Server) { s.drainTimeout = 100 * time.Millisecond })
+	h := newTunedHarness(f, func(c *Config) { c.History, c.AuditLevel = fh, AuditAll }, func(s *Server) { s.drainTimeout = 100 * time.Millisecond })
 	for _, n := range []string{"node0001", "node0002", "node0003"} {
 		h.console(n).write("scrollback " + secret + "\n")
 	}

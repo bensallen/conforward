@@ -99,6 +99,7 @@ func (c *conn) tail(ctx context.Context, st *stream, t wire.Tail) (err error) {
 		return err
 	}
 	sp := c.split(nodes)
+	c.auditDenied("tail", sp.denied)
 	if err := sp.report(ctx, st); err != nil {
 		return err
 	}
@@ -107,6 +108,10 @@ func (c *conn) tail(ctx context.Context, st *stream, t wire.Tail) (err error) {
 	}
 	if t.Lines == 0 && t.Bytes == 0 {
 		t.Lines = defaultTailLines
+	}
+	if c.srv.Auditing(AuditAccess) {
+		c.audit(AuditAccess, "tail", "expr", t.Nodes, "nodes", nodeset.New(sp.local...).String(),
+			"lines", t.Lines, "bytes", t.Bytes, "follow", t.Follow)
 	}
 	if t.Follow {
 		var f *follow
@@ -332,6 +337,7 @@ func (c *conn) nodes(ctx context.Context, st *stream, n wire.Nodes) error {
 	p := c.srv.policy.Load()
 	admin := p.Admin(c.id)
 	sessions := c.srv.sessionCounts()
+	c.audit(AuditAll, "nodes", "expr", n.Nodes)
 	for _, name := range names {
 		if ctx.Err() != nil {
 			return nil
@@ -368,6 +374,7 @@ func (s *Server) sessionCounts() map[string]int {
 
 // status reports this instance's consoles by state.
 func (c *conn) status(st *stream) error {
+	c.audit(AuditAll, "status")
 	b := c.srv.cfg.Backend
 	info := b.Info()
 	is := wire.InstanceStatus{Instance: info.Instance, Fingerprint: info.Fingerprint, Version: info.Version,
@@ -389,6 +396,7 @@ func (c *conn) who(st *stream, w wire.Who) error {
 	if err := c.requireAdmin("who"); err != nil {
 		return err
 	}
+	c.audit(AuditAll, "who", "expr", w.Nodes)
 	var want map[string]bool
 	if w.Nodes != "" {
 		nodes, err := c.expand(w.Nodes)
@@ -429,15 +437,16 @@ func (c *conn) who(st *stream, w wire.Who) error {
 
 func (c *conn) requireAdmin(cmd string) error {
 	if !c.srv.policy.Load().Admin(c.id) {
-		c.srv.log.Info("admin command denied", "user", c.id.User, "command", cmd, "remote", c.remote)
+		c.audit(AuditAccess, "denied", "command", cmd)
 		return fail(wire.ExitDenied, "%s: admin access required", cmd)
 	}
 	return nil
 }
 
 // admin runs fn on each node this instance collects, and reports other
-// instances' nodes with their owner. Admin only.
-func (c *conn) admin(ctx context.Context, st *stream, cmd, expr string, fn func(string, Location) wire.Result) error {
+// instances' nodes with their owner. Admin only. args are extra audit
+// record attributes.
+func (c *conn) admin(ctx context.Context, st *stream, cmd, expr string, args []any, fn func(string, Location) wire.Result) error {
 	if err := c.requireAdmin(cmd); err != nil {
 		return err
 	}
@@ -445,7 +454,9 @@ func (c *conn) admin(ctx context.Context, st *stream, cmd, expr string, fn func(
 	if err != nil {
 		return err
 	}
-	c.srv.log.Info("admin command", "user", c.id.User, "command", cmd, "nodes", expr, "count", len(nodes), "remote", c.remote)
+	if c.srv.Auditing(AuditBasic) {
+		c.audit(AuditBasic, cmd, append(args, "expr", expr, "nodes", nodeset.New(nodes...).String())...)
+	}
 	for _, n := range nodes {
 		if ctx.Err() != nil {
 			return nil

@@ -40,6 +40,7 @@ type Config struct {
 	Console   Console          `yaml:"console"`
 	History   History          `yaml:"history"`
 	Admin     Admin            `yaml:"admin"`
+	Audit     Audit            `yaml:"audit"`
 	Metrics   Metrics          `yaml:"metrics"`
 
 	inv      *inventory.Inventory
@@ -240,6 +241,13 @@ type Admin struct {
 	Groups []string `yaml:"groups"`
 }
 
+// Audit configures the frontend's audit records.
+type Audit struct {
+	// Level is off, basic, access, or all. Each level includes the ones
+	// before it.
+	Level string `yaml:"level"`
+}
+
 // Metrics configures the Prometheus and pprof listener.
 type Metrics struct {
 	Listen string     `yaml:"listen"`
@@ -361,6 +369,7 @@ func (c *Config) applyDefaults() {
 	setDefault(&h.MaxReadsPerUser, 2)
 
 	setDefault(&c.Feed.Socket, "/run/conforward/feed.sock")
+	setDefault(&c.Audit.Level, "access")
 
 	cs := &c.Console
 	setDefault(&cs.Mode, "rw")

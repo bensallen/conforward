@@ -123,7 +123,10 @@ type Config struct {
 	HistoryMaxTailBytes    int64
 	HistoryMaxReads        int
 	HistoryMaxReadsPerUser int
-	Logger                 *slog.Logger
+	// AuditLevel selects the audit records. The server writes them to
+	// Logger with the attribute log=audit.
+	AuditLevel AuditLevel
+	Logger     *slog.Logger
 }
 
 // History reads past console output. *history.Reader implements it.
@@ -138,7 +141,10 @@ type Server struct {
 	ssh    *ssh.ServerConfig
 	log    *slog.Logger
 	policy atomic.Pointer[authz.Policy]
-	now    func() time.Time
+
+	auditLog   *slog.Logger
+	auditLevel atomic.Int32
+	now        func() time.Time
 
 	handshakeTimeout  time.Duration
 	keepaliveInterval time.Duration
@@ -220,6 +226,7 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		cfg:               cfg,
 		log:               cfg.Logger,
+		auditLog:          cfg.Logger.With("log", "audit"),
 		now:               time.Now,
 		handshakeTimeout:  handshakeTimeout,
 		keepaliveInterval: keepaliveInterval,
@@ -231,6 +238,7 @@ func New(cfg Config) (*Server, error) {
 		reads:             map[string]int{},
 	}
 	s.policy.Store(cfg.Policy)
+	s.SetAuditLevel(cfg.AuditLevel)
 	s.ssh = &ssh.ServerConfig{
 		PublicKeyCallback: cfg.Auth,
 		ServerVersion:     "SSH-2.0-conforward",
@@ -305,6 +313,7 @@ type conn struct {
 	ident  *sshauth.Identity
 	id     authz.Identity
 	remote string
+	cid    string
 
 	mu       sync.Mutex
 	channels int
@@ -315,10 +324,15 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	stop := context.AfterFunc(ctx, func() { nc.Close() })
 	defer stop()
 	nc.SetDeadline(s.now().Add(s.handshakeTimeout))
-	sc, chans, reqs, err := ssh.NewServerConn(nc, s.ssh)
+	var at authAttempts
+	sc, chans, reqs, err := ssh.NewServerConn(nc, s.sshConfig(&at))
 	<-s.handshakes
 	if err != nil {
 		s.log.Debug("ssh handshake failed", "remote", nc.RemoteAddr(), "err", err)
+		if at.count > 0 {
+			s.audit(AuditAccess, "login_failed", "user", at.user, "remote", nc.RemoteAddr().String(),
+				"attempts", at.count, "keys", at.keys, "err", at.err)
+		}
 		return
 	}
 	defer sc.Close()
@@ -328,10 +342,12 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		s.log.Error("authenticated connection has no identity", "remote", nc.RemoteAddr())
 		return
 	}
-	c := &conn{srv: s, sc: sc, ident: ident, remote: nc.RemoteAddr().String()}
+	c := &conn{srv: s, sc: sc, ident: ident, remote: nc.RemoteAddr().String(), cid: connID(sc.SessionID())}
 	c.id = authz.Identity{User: ident.User, Groups: s.groups(ident)}
-	s.log.Info("ssh login", "user", ident.User, "remote", c.remote, "method", ident.Method,
-		"fingerprint", ident.Fingerprint, "key_id", ident.KeyID, "groups", c.id.Groups)
+	start := s.now()
+	c.audit(AuditAccess, "login", "method", ident.Method, "fingerprint", ident.Fingerprint,
+		"key_id", ident.KeyID, "serial", ident.Serial, "groups", c.id.Groups, "failed_attempts", at.count)
+	defer func() { c.audit(AuditAccess, "logout", "duration", s.since(start)) }()
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -351,6 +367,9 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		})
 	}
 }
+
+// since returns the time since t, rounded for records.
+func (s *Server) since(t time.Time) time.Duration { return s.now().Sub(t).Round(time.Millisecond) }
 
 // groups returns the NSS groups and certificate groups, deduplicated.
 func (s *Server) groups(ident *sshauth.Identity) []string {
