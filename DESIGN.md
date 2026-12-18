@@ -1265,9 +1265,34 @@ metrics:
   websocket frame parsing. BMC CPU and memory need real-hardware
   measurements.
 
-  Neither protocol meets the 25k, 1 line/s, under-one-core target in the
-  isolated 10k test. Websocket needs about 2.2 cores at 25k by linear
-  projection; SSH needs about 1.7. Resolve this in the scale work.
+  On 16 runtime threads, neither protocol meets the 25k, 1 line/s,
+  under-one-core target in the isolated test. Most of the cost is scheduler
+  work, not console bytes. `CPUQuota=300%` sets three runtime threads under
+  systemd. SSH also uses an 8 KiB rather than 32 KiB copy buffer per console
+  and one request-handler goroutine in place of SSH's three client helpers.
+  Websocket closes sockets to interrupt reads rather than registering a
+  context callback for every frame.
+
+- `TestScaleDaemon` runs the full daemon with external mock BMCs and checks
+  every console's progress. It takes `CONFORWARD_SCALE_NODES`,
+  `CONFORWARD_SCALE_PROTOCOL`, `CONFORWARD_SCALE_SECONDS`,
+  `CONFORWARD_SCALE_GMP`, `CONFORWARD_SCALE_FILE`,
+  `CONFORWARD_SCALE_FLUSH`, optional CPU and heap profile paths, and runs
+  with three runtime threads by default when nodes are set.
+- Full-daemon results on 2026-12-18, 25k consoles at 1 line/s, three
+  runtime threads, a zstd file per node, 30s flush delay, and nested
+  host/date paths. The window was 35s and includes the first full flush.
+  Every console made progress.
+
+  | Protocol | CPU cores | Max RSS | Heap | File loss | Write errors |
+  |----------|-----------|---------|------|-----------|--------------|
+  | SSH | 0.686 | 2713 MiB | 1785 MiB | 0 | 0 |
+  | websocket | 0.929 | 2540 MiB | 1736 MiB | 0 | 0 |
+
+  Keep log files in per-host directories. A test with all 25k files in one
+  directory used 2.17 cores and 3.61GiB RSS: each first write scans and
+  sorts that shared directory to resume rollover files, so startup work
+  grows quadratically with the number of files in the directory.
 
 ## Build and cgo
 
@@ -1319,6 +1344,10 @@ metrics:
   - Both: `DynamicUser=no`, `ProtectSystem=strict`, `NoNewPrivileges=yes`,
     an empty capability set, `SystemCallFilter=@system-service`, and
     `LimitNOFILE=1048576`.
+  - The collector has `CPUWeight=1000` and `CPUQuota=300%`; the frontend has
+    `CPUWeight=100`. Go1.25 and later sizes its runtime threads from the
+    quota. Three threads meet the 25k target workload. Raise the quota
+    through a drop-in for faster sustained input or additional sinks.
   - sysusers.d adds both users to group `conforward-feed`. tmpfiles.d
     creates `/run/conforward` as `conforward:conforward-feed` mode 2750.
   - The config must be readable by both users, for example

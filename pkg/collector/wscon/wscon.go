@@ -268,7 +268,9 @@ func (c *conn) read() {
 	defer close(c.ended)
 	defer close(c.frames)
 	for {
-		_, p, err := c.ws.Read(c.ctx)
+		// CloseNow unblocks this read, so installing a context callback for
+		// every console frame would only add work.
+		_, p, err := c.ws.Read(context.Background())
 		if err != nil {
 			c.err = readError(err, c.ctx.Err() != nil)
 			return

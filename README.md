@@ -95,6 +95,7 @@ remain after package removal.
 ```sh
 go test -race -cover ./...
 CONFORWARD_SCALE_NODES=20000 go test -run TestScaleSSH -v ./pkg/mock/fleet/
+CONFORWARD_SCALE_NODES=25000 go test -timeout 300s -run TestScaleDaemon -v ./internal/daemon
 ```
 
 The Kafka integration tests start `apache/kafka` (KRaft) in podman:

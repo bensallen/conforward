@@ -182,13 +182,38 @@ func (d *Dialer) Dial(ctx context.Context) (collector.Conn, error) {
 		_ = nc.Close()
 		return nil, fmt.Errorf("sshcon: %w", classify(err))
 	}
-	client := ssh.NewClient(sc, chans, reqs)
+	client := newClient(sc, chans, reqs)
 	c, err := d.start(client)
 	if err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("sshcon: %w", classify(err))
 	}
 	return c, nil
+}
+
+// newClient omits ssh.NewClient's forwarding and close watcher goroutines.
+// Console sessions only need outgoing channels and replies to global requests.
+func newClient(sc ssh.Conn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request) *ssh.Client {
+	c := &ssh.Client{Conn: sc}
+	go func() {
+		for chans != nil || reqs != nil {
+			select {
+			case ch, ok := <-chans:
+				if !ok {
+					chans = nil
+					continue
+				}
+				_ = ch.Reject(ssh.UnknownChannelType, "console client accepts no channels")
+			case r, ok := <-reqs:
+				if !ok {
+					reqs = nil
+					continue
+				}
+				_ = r.Reply(false, nil)
+			}
+		}
+	}()
+	return c
 }
 
 func (d *Dialer) start(client *ssh.Client) (*conn, error) {
@@ -232,7 +257,9 @@ var errKeepalive = errors.New("keepalive timeout")
 func (c *conn) Run(ctx context.Context, w io.Writer) error {
 	errc := make(chan error, 2)
 	go func() {
-		_, err := io.Copy(w, c.stdout)
+		// A console read is usually small. Do not allocate io.Copy's 32 KiB
+		// buffer per connection at fleet scale.
+		_, err := io.CopyBuffer(w, c.stdout, make([]byte, 8<<10))
 		if err == nil {
 			err = io.EOF
 		}

@@ -23,6 +23,10 @@ ReadWritePaths=/run/conforward
 LimitNOFILE=1048576
 # Collectors and sinks take CPU before the frontend.
 CPUWeight=1000
+# Go1.25 and later sizes GOMAXPROCS from this quota. Three runtime threads
+# meet the target workload and avoid scheduler overhead at fleet scale.
+# Raise this for faster sustained input or additional sinks.
+CPUQuota=300%
 # Secrets: create with systemd-creds encrypt, then refer to them in the
 # config as {credential: NAME}.
 #LoadCredentialEncrypted=ipmi:/etc/conforward/credstore/ipmi.cred

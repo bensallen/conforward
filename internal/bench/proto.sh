@@ -5,7 +5,7 @@
 #   proto.sh ssh|websocket steady|storm [NODES] [ROUNDS]
 #
 # Environment: RATE (1), CONCURRENCY (256), DURATION (30s), WARMUP (5s),
-# SETTLE (-1ns), OUT (result JSON), BENCH and WORK.
+# SETTLE (-1ns), OUT (result JSON), CLIENT_GMP (Go default), BENCH and WORK.
 set -euo pipefail
 
 protocol=$1
@@ -43,6 +43,11 @@ done
 if [ ! -f "$WORK/ready" ]; then
 	echo "mock BMCs did not become ready" >&2
 	exit 1
+fi
+
+if [ -n "${CLIENT_GMP:-}" ]; then
+	# This affects only the client. The BMC process is already running.
+	export GOMAXPROCS=$CLIENT_GMP
 fi
 
 "$BENCH" protoclient -protocol "$protocol" -scenario "$scenario" -nodes "$nodes" \

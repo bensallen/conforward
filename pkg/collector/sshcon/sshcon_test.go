@@ -348,6 +348,7 @@ func TestCancelAsHandshakeFinishes(t *testing.T) {
 
 // edgeServer is a minimal SSH server for behaviors the mock doesn't have.
 type edgeServer struct {
+	result                              chan error
 	rejectPty, rejectShell, rejectBreak bool
 	closeAfterAuth                      bool
 	ignoreGlobal                        bool
@@ -403,6 +404,19 @@ func (e edgeServer) handle(nc net.Conn, cfg *ssh.ServerConfig) {
 	} else {
 		go ssh.DiscardRequests(reqs)
 	}
+	if e.result != nil {
+		ok, _, err := sc.SendRequest("probe@example", true, nil)
+		if err != nil || ok {
+			e.result <- errors.New("global request was not answered with false")
+		} else {
+			e.result <- nil
+		}
+		if _, _, err := sc.OpenChannel("probe", nil); err == nil {
+			e.result <- errors.New("incoming channel was accepted")
+		} else {
+			e.result <- nil
+		}
+	}
 	for nch := range chans {
 		if e.rejectSession {
 			_ = nch.Reject(ssh.ResourceShortage, "no free sessions")
@@ -441,6 +455,25 @@ func dialEdge(t *testing.T, e edgeServer, mod func(*Config)) (collector.Conn, er
 		t.Fatal(err)
 	}
 	return d.Dial(context.Background())
+}
+
+func TestClientRequestHandling(t *testing.T) {
+	result := make(chan error, 2)
+	c, err := dialEdge(t, edgeServer{result: result}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for range 2 {
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("client did not service requests")
+		}
+	}
 }
 
 func TestEdgeCases(t *testing.T) {

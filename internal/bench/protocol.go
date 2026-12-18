@@ -177,6 +177,7 @@ type protocolResult struct {
 	Rounds         int     `json:"rounds,omitempty"`
 	Rate           float64 `json:"rate"`
 	Concurrency    int     `json:"concurrency"`
+	GOMAXPROCS     int     `json:"gomaxprocs"`
 	Seconds        float64 `json:"seconds"`
 	Connections    int     `json:"connections"`
 	Dial           summary `json:"dial"`
@@ -227,7 +228,7 @@ func protoClient(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	res := protocolResult{Scenario: *scenario, Protocol: *protocol, Nodes: *n, Rounds: *rounds,
-		Rate: *rate, Concurrency: *concurrency}
+		Rate: *rate, Concurrency: *concurrency, GOMAXPROCS: runtime.GOMAXPROCS(0)}
 	switch *scenario {
 	case "storm":
 		start := time.Now()
