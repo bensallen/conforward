@@ -158,6 +158,7 @@ const base = "console: {mode: off}\n"
 
 const sshOK = `
 defaults:
+  protocol: ssh
   ssh: {user: root, known_hosts: /kh, auth: {key_file: /k}}
 `
 
@@ -241,12 +242,12 @@ func TestNodeErrors(t *testing.T) {
 		{"reconnect order", sshOK, "n1: {bmc: b, conforward: {reconnect: {min: 5s, max: 1s}}}", "min <= max"},
 		{"protocol", sshOK, "n1: {bmc: b, conforward: {protocol: telnet}}", "unknown protocol"},
 		{"ssh port", sshOK, "n1: {bmc: b, conforward: {ssh: {port: 0}}}", "ssh.port"},
-		{"ssh user", "defaults: {ssh: {known_hosts: /kh, auth: {key_file: /k}}}", "n1: {bmc: b}", "ssh.user is required"},
-		{"ssh auth", "defaults: {ssh: {user: u, known_hosts: /kh}}", "n1: {bmc: b}", "ssh.auth"},
-		{"ssh plain", "defaults: {ssh: {user: u, known_hosts: /kh}}", "n1: {bmc: b, bmcpassword: pw}", "allow_plaintext_secrets"},
-		{"ssh known_hosts", "defaults: {ssh: {user: u, auth: {agent: true}}}", "n1: {bmc: b}", "known_hosts is required"},
-		{"ssh host_key_check", "defaults: {ssh: {user: u, auth: {agent: true}, host_key_check: maybe}}", "n1: {bmc: b}", "ssh.host_key_check"},
-		{"ssh tofu_file", "defaults: {ssh: {user: u, auth: {agent: true}, host_key_check: tofu, tofu_file: \"\"}}", "n1: {bmc: b}", "tofu_file is required"},
+		{"ssh user", "defaults: {protocol: ssh, ssh: {known_hosts: /kh, auth: {key_file: /k}}}", "n1: {bmc: b}", "ssh.user is required"},
+		{"ssh auth", "defaults: {protocol: ssh, ssh: {user: u, known_hosts: /kh}}", "n1: {bmc: b}", "ssh.auth"},
+		{"ssh plain", "defaults: {protocol: ssh, ssh: {user: u, known_hosts: /kh}}", "n1: {bmc: b, bmcpassword: pw}", "allow_plaintext_secrets"},
+		{"ssh known_hosts", "defaults: {protocol: ssh, ssh: {user: u, auth: {agent: true}}}", "n1: {bmc: b}", "known_hosts is required"},
+		{"ssh host_key_check", "defaults: {protocol: ssh, ssh: {user: u, auth: {agent: true}, host_key_check: maybe}}", "n1: {bmc: b}", "ssh.host_key_check"},
+		{"ssh tofu_file", "defaults: {protocol: ssh, ssh: {user: u, auth: {agent: true}, host_key_check: tofu, tofu_file: \"\"}}", "n1: {bmc: b}", "tofu_file is required"},
 		{"ipmi password", "", "n1: {bmc: b, conforward: {protocol: ipmi}}", "ipmi.password is required"},
 		{"ipmi port", "", "n1: {bmc: b, bmcpassword: {env: X}, conforward: {protocol: ipmi, ipmi: {port: 70000}}}", "ipmi.port"},
 		{"ipmi suite", "", "n1: {bmc: b, bmcpassword: {env: X}, conforward: {protocol: ipmi, ipmi: {cipher_suite: 4}}}", "cipher_suite"},
@@ -271,9 +272,24 @@ func TestNodeErrors(t *testing.T) {
 	}
 }
 
+func TestBuiltinDefaultWebsocket(t *testing.T) {
+	c, err := parseT(t, "allow_plaintext_secrets: true", "n1: {bmc: bmc1, bmcuser: ADMIN, bmcpassword: pw}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := c.Nodes()[0]
+	if n.Protocol != ProtocolWebsocket || n.SSH != nil || n.IPMI != nil {
+		t.Fatalf("default protocol = %q", n.Protocol)
+	}
+	w := n.Websocket
+	if w.Port != 443 || w.Path != "/console0" || w.User != "ADMIN" || w.Password != (secret.Ref{Plain: "pw"}) {
+		t.Errorf("websocket = %+v", w)
+	}
+}
+
 func TestCredentialFallback(t *testing.T) {
 	c, err := parseT(t, "allow_plaintext_secrets: true\ncollect: 'n[1-5]'\ndefaults: {ssh: {known_hosts: /kh}}", `
-'n[1-5]': {bmc: '{{ name }}-bmc', bmcuser: root, bmcpassword: pw}
+'n[1-5]': {bmc: '{{ name }}-bmc', bmcuser: root, bmcpassword: pw, conforward: {protocol: ssh}}
 n2: {conforward: {ssh: {user: other, auth: {password: {env: N2}}}}}
 n3: {conforward: {protocol: ipmi, ipmi: {cipher_suite: 3}}}
 n4: {conforward: {protocol: websocket}}
@@ -430,7 +446,7 @@ func TestUnits(t *testing.T) {
 }
 
 func TestHostKeyCheckOverride(t *testing.T) {
-	c, err := parseT(t, "defaults: {ssh: {user: u, auth: {agent: true}, known_hosts: /kh}}\ncollect: 'n[1-2]'", `
+	c, err := parseT(t, "defaults: {protocol: ssh, ssh: {user: u, auth: {agent: true}, known_hosts: /kh}}\ncollect: 'n[1-2]'", `
 'n[1-2]': {bmc: '{{ name }}-bmc'}
 n2: {conforward: {ssh: {host_key_check: tofu, known_hosts: ""}}}
 `)

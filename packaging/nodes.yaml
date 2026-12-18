@@ -4,6 +4,7 @@ node0001:
   bmc: bmc1
   conforward:
     enabled: false
+    # protocol: ssh  # Default is websocket.
   # ssh:
   #   user: ADMIN
   #   password: {credential: bmc-password}

@@ -89,7 +89,7 @@ func ptr[T any](v T) *T { return &v }
 func builtinDefaults() Settings {
 	var s Settings
 	s.Enabled = ptr(true)
-	s.Protocol = ptr(string(ProtocolSSH))
+	s.Protocol = ptr(string(ProtocolWebsocket))
 	s.Reconnect.Min = ptr(Duration(1e9))
 	s.Reconnect.Max = ptr(Duration(300e9))
 	s.SSH.Port = ptr(2200)

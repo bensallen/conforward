@@ -19,6 +19,7 @@ node0002:
 '@cray':
   bmc: '{{ name[:-2] }}'
   conforward:
+    protocol: ssh
     ssh:
       port: 22
       user: 'n{{ nodenums[-1] }}'

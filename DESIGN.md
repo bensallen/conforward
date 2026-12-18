@@ -755,7 +755,7 @@ is `{{ name }}/{{ year }}/{{ month }}/{{ name }}-{{ date }}.log`. Use
 - `collect`, `bmc_limits` keys, and console policy `nodes` are nodesets
   and may use inventory `@groups`. A collected node missing from the
   inventory is an error. `enabled: false` skips a node.
-- Built-in defaults: protocol `ssh`, reconnect 1s–5m, SSH port 2200, IPMI
+- Built-in defaults: protocol `websocket`, reconnect 1s–5m, SSH port 2200, IPMI
   port 623 with cipher suite 17, websocket port 443 at `/console0`.
 - Required: `bmc`. Per protocol:
   - SSH needs a user, one of password, key_file or agent, and
@@ -1382,6 +1382,9 @@ tests cannot trigger deterministically.
     localhost by default, with optional TLS/mTLS.
 14. **Client transport**: SSH only in v1, with a transport-neutral session
     core.
+15. **OpenBMC default protocol**: websocket, based on the measurements in
+    Profiling and benchmarks. Set `protocol: ssh` where serial break or an
+    SSH-only BMC requires it.
 
 ## Open questions
 
@@ -1392,9 +1395,7 @@ tests cannot trigger deterministically.
    therefore defaults to unlimited there, and the collector treats a
    refused or dropped login as busy: it backs off and does not retry in a
    loop. The SSH mock has a per-user console mode to match.
-2. **Websocket as the OpenBMC default**: decide after benchmarking it
-   against SSH.
-3. **Bridged IPMI (Apollo 80)**: deferred past v1. Confirm the exact
+2. **Bridged IPMI (Apollo 80)**: deferred past v1. Confirm the exact
    `-t/-b` (or `-T/-B`) addressing and the chassis BMC's session limit
    before implementing.
-4. **Websocket mTLS on real hardware**: not verified.
+3. **Websocket mTLS on real hardware**: not verified.
