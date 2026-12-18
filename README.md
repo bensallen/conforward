@@ -85,8 +85,14 @@ sudo conforwardd --check
 sudo systemctl enable --now conforwardd.service conforwardd-frontend.service
 ```
 
-The package does not enable or start the services. Its default config passes
-`--check` with zero consoles. Configuration changes survive package upgrades
+The package does not enable or start the services, and it sets no CPU
+quota. Set collector CPU policy for the site. For example,
+`/etc/systemd/system/conforwardd.service.d/cpu.conf` can contain
+`[Service]` and `CPUQuota=300%`, the setting used for the 25k-console
+measurements in DESIGN.md. Go1.25 and later sizes runtime threads from that
+quota.
+
+The default config passes
 through `%config(noreplace)`. Logs, state, users, and changed configuration
 remain after package removal.
 

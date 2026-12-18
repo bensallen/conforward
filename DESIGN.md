@@ -1344,10 +1344,11 @@ metrics:
   - Both: `DynamicUser=no`, `ProtectSystem=strict`, `NoNewPrivileges=yes`,
     an empty capability set, `SystemCallFilter=@system-service`, and
     `LimitNOFILE=1048576`.
-  - The collector has `CPUWeight=1000` and `CPUQuota=300%`; the frontend has
-    `CPUWeight=100`. Go1.25 and later sizes its runtime threads from the
-    quota. Three threads meet the 25k target workload. Raise the quota
-    through a drop-in for faster sustained input or additional sinks.
+  - The collector has `CPUWeight=1000`; the frontend has `CPUWeight=100`.
+    The package sets no CPU quota. Sites set one to match their workload.
+    `CPUQuota=300%` was used for the 25k target measurements below. Go1.25
+    and later sizes runtime threads from it. Raise the quota for faster
+    sustained input or additional sinks.
   - sysusers.d adds both users to group `conforward-feed`. tmpfiles.d
     creates `/run/conforward` as `conforward:conforward-feed` mode 2750.
   - The config must be readable by both users, for example
