@@ -157,6 +157,32 @@ func TestNew(t *testing.T) {
 	}
 }
 
+// TestTLSResume checks that a reconnect can use the TLS session cache.
+// Reading an HTTP response makes the client process TLS 1.3 tickets.
+func TestTLSResume(t *testing.T) {
+	e := serve(t, wsbmc.Config{Console: console.New(), TLSStrict: false})
+	d := e.dialer(t, nil)
+	tc := d.client.Transport.(*http.Transport).TLSClientConfig
+	for i := range 2 {
+		c, err := tls.Dial("tcp", e.host, tc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Write([]byte("GET / HTTP/1.1\r\nHost: bmc1\r\nConnection: close\r\n\r\n")); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 1024)
+		if _, err := c.Read(buf); err != nil {
+			t.Fatal(err)
+		}
+		resumed := c.ConnectionState().DidResume
+		_ = c.Close()
+		if resumed != (i == 1) {
+			t.Errorf("handshake %d: DidResume = %v", i, resumed)
+		}
+	}
+}
+
 func TestSession(t *testing.T) {
 	e0 := serve(t, wsbmc.Config{Console: console.New()})
 	client, _ := e0.ca.Client("root")

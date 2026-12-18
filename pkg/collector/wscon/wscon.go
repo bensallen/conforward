@@ -93,6 +93,9 @@ func New(cfg Config) (*Dialer, error) {
 		RootCAs:    cfg.RootCAs,
 		MinVersion: tls.VersionTLS12,
 		NextProtos: []string{"http/1.1"},
+		// Each dialer owns one console. Cache one TLS session so reconnects
+		// can resume without keeping memory for unrelated endpoints.
+		ClientSessionCache: tls.NewLRUClientSessionCache(1),
 	}
 	if cfg.InsecureSkipVerify || d.pin != nil {
 		tc.InsecureSkipVerify = true

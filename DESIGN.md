@@ -236,12 +236,12 @@ from [d/2, d]. The backoff resets after a session stays up for 30s.
 - Limit: bmcweb allows 32 websocket console sessions per BMC, across all
   consoles. Interactive users attach through conforward, so conforward
   holds one session per console.
-- Cost, not yet benchmarked: lower than SSH on both ends. On the BMC,
-  bmcweb already runs, and dropbear forks a process per SSH connection. On
-  the collector, an idle connection is one TLS connection and one reader
-  goroutine, with no SSH channel windows. The benchmark must compare TLS
-  1.3 with session resumption against SSH handshakes in reconnect
-  storms.
+- Cost: on the BMC, bmcweb already runs, and dropbear forks a process per
+  SSH connection. This hardware effect is not measured. For collector
+  measurements, see Profiling and benchmarks. Each console has one TLS
+  connection and one reader goroutine, with no SSH channel windows. A
+  one-entry TLS session cache per console supports TLS 1.3 resumption on
+  reconnect.
 
 ### Bridged IPMI SOL (deferred)
 
@@ -1235,6 +1235,39 @@ metrics:
 - IPMI scale needs one UDP socket per mock BMC. The test runs `mockbmc` in
   one or more separate processes to keep client and server costs
   apart.
+- `internal/bench/proto.sh PROTOCOL steady|storm NODES [ROUNDS]` compares
+  SSH and websocket clients. Mock BMCs run in a separate process. Steady
+  runs measure client CPU, RSS, heap, goroutines, and delivered bytes.
+  Storm runs reconnect the same dialers and measure handshake latency,
+  time, and CPU. `PROFILE=PREFIX` writes pprof and trace files.
+- Protocol results on loopback, 2026-12-18, go1.27.5. The measurements
+  include the client only. Rates are console lines per second per console.
+  CPU is over the measured window. Storms used 2000 nodes, 10 rounds, and
+  256 concurrent dials.
+
+  | Case | Protocol | CPU cores | Max RSS | Heap | Goroutines |
+  |------|----------|-----------|---------|------|------------|
+  | steady 10k, 1 line/s, 30s | SSH | 0.67 | 792 MiB | 689 MiB | 100003 |
+  | steady 10k, 1 line/s, 30s | websocket | 0.86 | 541 MiB | 358 MiB | 20003 |
+  | steady 10k, 15 lines/s, 20s | SSH | 4.19 | 1024 MiB | 743 MiB | 100003 |
+  | steady 10k, 15 lines/s, 20s | websocket | 4.39 | 594 MiB | 318 MiB | 20003 |
+
+  | Reconnects | Wall | Client CPU | Dial p50 |
+  |------------|------|------------|----------|
+  | SSH, 20000 | 2.53s | 15.43s | 27.3ms |
+  | websocket, full TLS, 20000 | 1.83s | 14.55s | 15.7ms |
+  | websocket, TLS resumption, 20000 | 1.66s | 13.59s | 13.6ms |
+
+  Resumption reduced storm wall time by 9% and CPU by 7% against full
+  websocket handshakes. It added 8 MiB RSS at 10k connections. At 15
+  lines/s, websocket used 5% more CPU and 42% less RSS than SSH. A CPU
+  profile at 1 line/s attributes most of the extra CPU to TLS reads and
+  websocket frame parsing. BMC CPU and memory need real-hardware
+  measurements.
+
+  Neither protocol meets the 25k, 1 line/s, under-one-core target in the
+  isolated 10k test. Websocket needs about 2.2 cores at 25k by linear
+  projection; SSH needs about 1.7. Resolve this in the scale work.
 
 ## Build and cgo
 
