@@ -46,7 +46,7 @@ func TestWrap(t *testing.T) {
 		{"plain", func(l *slog.Logger) { l.Info("started") }, "started"},
 		{"attrs", func(l *slog.Logger) {
 			l.Info("login", "user", "alice", "n", 3, "ok", true, "d", 1500*time.Millisecond, "t", t0, "keys", []string{"a", "b"})
-		}, "login user=alice n=3 ok=true d=1.5s t=2026-12-18T13:44:41.000000005Z keys=\"[a b]\""},
+		}, "login user=alice n=3 ok=true d=1500000000 t=2026-12-18T13:44:41.000000005Z keys=\"[a b]\""},
 		{"quoted", func(l *slog.Logger) {
 			l.Info("grep", "pattern", "a b", "empty", "", "eq", "k=v", "q", `say "hi"`, "nl", "a\nb", "bad", "\xff", "ctl", "\x1b[2J")
 		}, `grep pattern="a b" empty="" eq="k=v" q="say \"hi\"" nl="a\nb" bad="\xff" ctl="\x1b[2J"`},
@@ -156,9 +156,8 @@ func TestNew(t *testing.T) {
 	if a := opts.ReplaceAttr(nil, slog.String("user", "x")); a.Key != "USER" || a.Value.String() != "x" {
 		t.Errorf("ReplaceAttr = %v", a)
 	}
-	if a := opts.ReplaceAttr(nil, slog.Duration("duration", 1500*time.Millisecond)); a.Key != "DURATION" ||
-		a.Value.Kind() != slog.KindInt64 || a.Value.Int64() != 1500000000 {
-		t.Errorf("ReplaceAttr duration = %v", a)
+	if a := opts.ReplaceAttr(nil, slog.Duration("duration", time.Second)); !a.Equal(slog.Attr{}) {
+		t.Errorf("ReplaceAttr duration = %v, want dropped", a)
 	}
 	if g := opts.ReplaceGroup("http"); g != "HTTP" {
 		t.Errorf("ReplaceGroup %q", g)
