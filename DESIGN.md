@@ -193,15 +193,26 @@ from [d/2, d]. The backoff resets after a session stays up for 30s.
 - Auth, in order of preference:
   - **mTLS**: a client certificate signed by a CA in the BMC truststore
     (`/redfish/v1/Managers/bmc/Truststore/Certificates`). The bmcweb
-    feature `mutual-tls-auth` is enabled by default. It must also be turned
-    on at runtime (`AccountService` → `MultiFactorAuth.ClientCertificate.Enabled`).
-    The username comes from the cert according to
-    `CertificateMappingAttribute` (`CommonName`, `UserPrincipalName`, or
-    `Whole`). That user needs the `OpenBMCHostConsole` privilege. With
-    `RespondToUnauthenticatedClients: false`, bmcweb rejects any connection
-    without a cert. bmcweb checks mTLS during the TLS handshake, before the
-    websocket upgrade, so mTLS protects `/console0` and Redfish the same
-    way. Not verified on hardware.
+    feature `mutual-tls-auth` is enabled by default. At runtime,
+    `AccountService` → `Oem.OpenBMC.AuthMethods.TLS` turns it on.
+    `MultiFactorAuth.ClientCertificate.Enabled` shows the state and is
+    read-only.
+  - The username comes from the cert according to
+    `CertificateMappingAttribute`: `CommonName` (the default) or
+    `UserPrincipalName`. bmcweb does not support `Whole`. The user must
+    exist on the BMC, local or LDAP, in the `hostconsole` group
+    (privilege `OpenBMCHostConsole`). The cert needs EKU `clientAuth`.
+  - bmcweb authenticates the TLS session before the websocket upgrade and
+    checks the route privilege. The console routes accept any auth
+    method, so mTLS protects `/console0` and Redfish the same way.
+  - When the image includes the web UI, bmcweb requests a client cert
+    only in strict mode (`RespondToUnauthenticatedClients: false`).
+    Otherwise mTLS never starts. Only an mTLS session can set strict
+    mode, so on such images enable it with an mTLS request (curl with the
+    client cert) after the CA is installed.
+  - Source: bmcweb master `http/mutual_tls.cpp`,
+    `src/ssl_key_handler.cpp`, `features/serial/obmc_console.hpp`. Not
+    verified on hardware.
   - **Basic auth** (verified). bmcweb's `basic-auth` feature is on by
     default.
   - `X-Auth-Token` from `POST /redfish/v1/SessionService/Sessions` is not
