@@ -935,9 +935,9 @@ change.
 | access | `login` (method, fingerprint, key_id, serial, groups, failed_attempts, refused), `logout` (duration), `login_failed` (user, attempts, refused, err), `denied` (command, nodes, mode), `tail` (expr, nodes, lines, bytes, follow), `grep` (expr, nodes, pattern, since, until) |
 | all | `nodes`, `status`, `who` (expr) |
 
-- `duration` is in nanoseconds in JSON output and in microseconds in
-  the journal `DURATION` field. The journal message shows it as text,
-  for example `1.5s`.
+- `duration` is in nanoseconds, in JSON output and in the journal
+  `DURATION` field. The journal message shows it as text, for example
+  `1.5s`.
 - Records hold byte counts, never console input or output. Users type
   passwords at console login prompts.
 - Login records carry SHA256 key fingerprints in the `ssh-keygen -l`

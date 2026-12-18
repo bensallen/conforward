@@ -2,9 +2,9 @@
 // github.com/systemd/slog-journal.
 //
 // Each attribute becomes a journal field, with its key mapped to a valid
-// field name (see FieldName). The MESSAGE field holds the record message
-// followed by the attributes as key=value, so plain journalctl output is
-// readable.
+// field name (see FieldName). A duration is integer nanoseconds. The
+// MESSAGE field holds the record message followed by the attributes as
+// key=value, so plain journalctl output is readable.
 package journal
 
 import (
@@ -41,13 +41,24 @@ func New(level slog.Leveler) (slog.Handler, error) {
 	}
 	h, err := newHandler(&slogjournal.Options{
 		Level:        level,
-		ReplaceAttr:  func(_ []string, a slog.Attr) slog.Attr { a.Key = FieldName(a.Key); return a },
+		ReplaceAttr:  replaceAttr,
 		ReplaceGroup: FieldName,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return Wrap(h), nil
+}
+
+// replaceAttr maps the key to a field name. It writes a duration as
+// integer nanoseconds, as the JSON handler does, instead of the
+// microseconds that slog-journal writes.
+func replaceAttr(_ []string, a slog.Attr) slog.Attr {
+	a.Key = FieldName(a.Key)
+	if a.Value.Kind() == slog.KindDuration {
+		a.Value = slog.Int64Value(int64(a.Value.Duration()))
+	}
+	return a
 }
 
 // Wrap returns a handler that adds the attributes to the message of each

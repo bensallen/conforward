@@ -153,8 +153,12 @@ func TestNew(t *testing.T) {
 	if _, ok := h.(*handler); !ok || opts.Level != slog.LevelWarn {
 		t.Errorf("New = %T, level %v", h, opts.Level)
 	}
-	if a := opts.ReplaceAttr(nil, slog.String("user", "x")); a.Key != "USER" {
-		t.Errorf("ReplaceAttr key %q", a.Key)
+	if a := opts.ReplaceAttr(nil, slog.String("user", "x")); a.Key != "USER" || a.Value.String() != "x" {
+		t.Errorf("ReplaceAttr = %v", a)
+	}
+	if a := opts.ReplaceAttr(nil, slog.Duration("duration", 1500*time.Millisecond)); a.Key != "DURATION" ||
+		a.Value.Kind() != slog.KindInt64 || a.Value.Int64() != 1500000000 {
+		t.Errorf("ReplaceAttr duration = %v", a)
 	}
 	if g := opts.ReplaceGroup("http"); g != "HTTP" {
 		t.Errorf("ReplaceGroup %q", g)
