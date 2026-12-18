@@ -143,6 +143,52 @@ func TestSOL(t *testing.T) {
 	}
 }
 
+// TestStopUnderTraffic stops a session while the BMC streams output,
+// by Close and by context cancel. A receive loop that checks for stop
+// only on a read timeout never stops here, and Close waits out its
+// deactivate timeout.
+func TestStopUnderTraffic(t *testing.T) {
+	for _, how := range []string{"close", "cancel"} {
+		t.Run(how, func(t *testing.T) {
+			con := console.New()
+			s := serve(t, ipmibmc.Config{Console: con})
+			c, err := dialer(t, s, nil).Dial(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			out := &syncBuf{}
+			done := make(chan error, 1)
+			go func() { done <- c.Run(ctx, out) }()
+			flood := make(chan struct{})
+			defer close(flood)
+			go func() {
+				for {
+					select {
+					case <-flood:
+						return
+					case <-time.After(5 * time.Millisecond):
+						_, _ = con.Write([]byte("steady output line\r\n"))
+					}
+				}
+			}()
+			waitFor(t, "output", func() bool { return strings.Count(out.String(), "steady") > 20 })
+			start := time.Now()
+			if how == "close" {
+				_ = c.Close()
+			} else {
+				cancel()
+			}
+			<-done
+			_ = c.Close()
+			if d := time.Since(start); d > 2*time.Second {
+				t.Errorf("stop took %s", d)
+			}
+		})
+	}
+}
+
 func TestRunEnds(t *testing.T) {
 	tests := []struct {
 		name string
