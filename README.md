@@ -128,7 +128,7 @@ retention operate independently for each console.
 ### Protocol-specific inventory
 
 Websocket is the default protocol and does not support serial break. Use SSH
-when break is required. IPMI also has no break support.
+or IPMI where break is required; `conforward ~B` works for both.
 
 **SSH with password and TOFU.** The key is learned on first connection and
 changed keys require an administrator `rekey`:

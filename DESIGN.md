@@ -169,9 +169,11 @@ from [d/2, d]. The backoff resets after a session stays up for 30s.
   goroutines and 100k file descriptors. When the 256-entry SOL channel
   overflows, go-ipmi drops data. The collector counts these drops for a
   metric.
-- **No IPMI break**: go-ipmi's `SOLStream` cannot set the SOL break
-  control bit, so `Break()` returns `ErrUnsupported`. Break needs an
-  upstream go-ipmi change: a break method on the stream.
+- **IPMI break**: `Client.SOLBreak(ctx)` sends an empty Generate BREAK
+  packet through the active stream's sequence and acknowledgement path.
+  `Break()` delegates to it. A response acknowledges the SOL packet, not how
+  the host handled the break. go.mod replaces go-ipmi with the commit on
+  `bensallen/go-ipmi` `sol-break` while that API is in upstream review.
 - Errors: go-ipmi flattens per-suite connect errors with `%v`, so the
   collector matches the error text. RAKP mismatch, unauthorized name and
   role errors are `ErrAuth`. These are `ErrBusy`: "No resources to create

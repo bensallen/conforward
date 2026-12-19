@@ -38,3 +38,5 @@ require (
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 )
+
+replace github.com/bougou/go-ipmi => github.com/bensallen/go-ipmi v0.9.3-0.20261219014047-0b97272d40e3

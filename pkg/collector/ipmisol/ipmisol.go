@@ -209,11 +209,8 @@ func (c *conn) Run(ctx context.Context, w io.Writer) error {
 // Write sends input to the host console.
 func (c *conn) Write(p []byte) (int, error) { return c.inW.Write(p) }
 
-// Break is not available: go-ipmi's SOLStream has no way to set the SOL
-// break control bit.
-func (c *conn) Break(context.Context) error {
-	return fmt.Errorf("ipmisol: break: %w", collector.ErrUnsupported)
-}
+// Break asserts a serial break through the active SOL stream.
+func (c *conn) Break(ctx context.Context) error { return c.c.SOLBreak(ctx) }
 
 // Close deactivates the SOL payload and ends the IPMI session.
 func (c *conn) Close() error {

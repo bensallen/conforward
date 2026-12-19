@@ -123,9 +123,10 @@ func TestSOL(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitFor(t, "input", func() bool { return string(con.Input()) == "root\r" })
-			if err := c.Break(context.Background()); !errors.Is(err, collector.ErrUnsupported) {
+			if err := c.Break(context.Background()); err != nil {
 				t.Fatalf("Break = %v", err)
 			}
+			waitFor(t, "break", func() bool { return con.Breaks() == 1 })
 			_ = c.Close()
 			select {
 			case err := <-done:
