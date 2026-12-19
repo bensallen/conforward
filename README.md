@@ -247,14 +247,14 @@ password: {env: CONFORWARD_BMC_PASSWORD}
 with `systemd-creds encrypt` and give the collector access through a drop-in:
 
 ```ini
-# /etc/systemd/system/conforwardd.service.d/credentials.conf
+# /etc/systemd/system/conforward-collector.service.d/credentials.conf
 [Service]
 LoadCredentialEncrypted=openbmc-password:/etc/conforward/credstore/openbmc-password.cred
 ```
 
 Give each process only the credentials it needs. Collector BMC and Kafka
-producer credentials belong to `conforwardd.service`; history reader
-credentials belong to `conforwardd-frontend.service` through its own
+producer credentials belong to `conforward-collector.service`; history reader
+credentials belong to `conforward-frontend.service` through its own
 `LoadCredentialEncrypted` drop-in.
 
 Use `file` references with ownership that lets only the intended process
@@ -337,7 +337,7 @@ membership and proxying are outside v1.
 ```sh
 sudo conforwardd collector --check
 sudo conforwardd frontend --check
-sudo systemctl enable --now conforwardd.service conforwardd-frontend.service
+sudo systemctl enable --now conforward-collector.service conforward-frontend.service
 
 # Re-read config and inventory. Invalid replacements do not take effect.
 sudo systemctl reload conforwardd     # also reloads the frontend
@@ -354,7 +354,7 @@ CPU policy for the site. A three-thread runtime avoids scheduler overhead at
 25k low-rate consoles, but faster input or more sinks need more capacity:
 
 ```ini
-# /etc/systemd/system/conforwardd.service.d/cpu.conf
+# /etc/systemd/system/conforward-collector.service.d/cpu.conf
 [Service]
 CPUQuota=300%
 ```
@@ -494,7 +494,7 @@ set `collect` in `/etc/conforward/conforward.yaml`:
 ```sh
 sudo zypper install ./dist/conforward-VERSION-1.sles15.x86_64.rpm  # or dnf
 sudo conforwardd collector --check
-sudo systemctl enable --now conforwardd.service conforwardd-frontend.service
+sudo systemctl enable --now conforward-collector.service conforward-frontend.service
 ```
 
 The default config passes `--check` with zero consoles. Configuration

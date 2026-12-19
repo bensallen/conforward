@@ -46,8 +46,8 @@ id conforward-frontend | grep -F conforward-feed
 runuser -u conforward -- /usr/bin/conforwardd collector --check | grep -F '0 consoles'
 runuser -u conforward-frontend -- /usr/bin/conforwardd frontend --check | grep -F '0 consoles'
 if command -v systemd-analyze >/dev/null; then
-	systemd-analyze verify /usr/lib/systemd/system/conforwardd.service \
-		/usr/lib/systemd/system/conforwardd-frontend.service
+	systemd-analyze verify /usr/lib/systemd/system/conforward-collector.service \
+		/usr/lib/systemd/system/conforward-frontend.service
 fi
 
 test "$(stat -c %a /etc/conforward)" = 750

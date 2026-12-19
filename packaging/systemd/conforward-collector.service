@@ -4,7 +4,7 @@ Documentation=https://github.com/bensallen/conforward
 Wants=network-online.target
 After=network-online.target
 # A reload of the collector also reloads the frontend.
-PropagatesReloadTo=conforwardd-frontend.service
+PropagatesReloadTo=conforward-frontend.service
 
 [Service]
 Type=exec

@@ -778,8 +778,8 @@ is `{{ name }}/{{ year }}/{{ month }}/{{ name }}-{{ date }}.log`. Use
 
 `SIGHUP` and `systemctl reload` re-read the config. Each process validates
 the new config fully first. If it is invalid, the old config stays in
-effect and the process logs the error. A reload of `conforwardd.service`
-also reloads `conforwardd-frontend.service` (`PropagatesReloadTo=`).
+effect and the process logs the error. A reload of `conforward-collector.service`
+also reloads `conforward-frontend.service` (`PropagatesReloadTo=`).
 
 - Reload re-reads the inventory with `conforward.yaml`. Missing inventory
   files, template errors, or unknown keys fail the reload like any config
@@ -1337,10 +1337,10 @@ metrics:
 - A hand-written `.spec` (vendored Go tarball) for OBS or Koji builds is
   not planned. Add it on request.
 - `packaging/` holds the units and the sysusers.d and tmpfiles.d files:
-  - `conforwardd.service`: user `conforward`, `StateDirectory=conforward`
+  - `conforward-collector.service`: user `conforward`, `StateDirectory=conforward`
     (TOFU file), `LogsDirectory=conforward`, `LoadCredentialEncrypted=`
-    for secrets, `PropagatesReloadTo=conforwardd-frontend.service`.
-  - `conforwardd-frontend.service`: user `conforward-frontend`,
+    for secrets, `PropagatesReloadTo=conforward-frontend.service`.
+  - `conforward-frontend.service`: user `conforward-frontend`,
     `StateDirectory=conforward-frontend` (SSH host key).
     `AmbientCapabilities=CAP_NET_BIND_SERVICE` only if the console port is
     below 1024.

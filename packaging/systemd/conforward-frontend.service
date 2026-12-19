@@ -2,7 +2,7 @@
 Description=conforward SSH frontend
 Documentation=https://github.com/bensallen/conforward
 Wants=network-online.target
-After=network-online.target conforwardd.service
+After=network-online.target conforward-collector.service
 
 [Service]
 Type=exec

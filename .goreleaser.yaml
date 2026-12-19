@@ -59,10 +59,10 @@ nfpms:
     file_name_template: "{{ .ConventionalFileName }}"
     bindir: /usr/bin
     contents: &rpm-contents
-      - src: packaging/systemd/conforwardd.service
-        dst: /usr/lib/systemd/system/conforwardd.service
-      - src: packaging/systemd/conforwardd-frontend.service
-        dst: /usr/lib/systemd/system/conforwardd-frontend.service
+      - src: packaging/systemd/conforward-collector.service
+        dst: /usr/lib/systemd/system/conforward-collector.service
+      - src: packaging/systemd/conforward-frontend.service
+        dst: /usr/lib/systemd/system/conforward-frontend.service
       - src: packaging/sysusers.d/conforward.conf
         dst: /usr/lib/sysusers.d/conforward.conf
       - src: packaging/tmpfiles.d/conforward.conf
