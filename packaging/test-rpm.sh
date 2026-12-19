@@ -8,21 +8,22 @@ dist=${DIST:-$root/dist}
 arch=$(uname -m)
 
 package() {
-	local name=$1 release=$2
+	local name=$1
 	local -a found
 	mapfile -t found < <(find "$dist" -maxdepth 1 -type f \
-		-name "$name-[0-9]*-1.$release.$arch.rpm" -printf '%f\n')
+		-name "$name-[0-9]*-1.$arch.rpm" -printf '%f\n')
 	if [ "${#found[@]}" -ne 1 ]; then
-		echo "want one $name RPM for $release/$arch, found ${#found[@]}" >&2
+		echo "want one $name RPM for $arch, found ${#found[@]}" >&2
 		return 1
 	fi
 	printf '%s\n' "${found[0]}"
 }
 
 run_test() {
-	local release=$1 image=$2 main mock
-	main=$(package conforward "$release")
-	mock=$(package conforward-mockbmc "$release")
+	local image=$1 main mock
+	local release=1
+	main=$(package conforward)
+	mock=$(package conforward-mockbmc)
 	echo "== $image: $main"
 	podman run --rm -q -v "$dist:/packages:ro,Z" "$image" \
 		sh -eu -s -- "/packages/$main" "/packages/$mock" "$release" "$arch" <<'TEST'
@@ -72,8 +73,8 @@ getent passwd conforward >/dev/null
 TEST
 }
 
-run_test sles15 registry.suse.com/bci/bci-base:15.7
-run_test suse16 registry.opensuse.org/opensuse/leap:16.0
-run_test el10 registry.access.redhat.com/ubi10/ubi:latest
+run_test registry.suse.com/bci/bci-base:15.7
+run_test registry.opensuse.org/opensuse/leap:16.0
+run_test registry.access.redhat.com/ubi10/ubi:latest
 
 echo "RPM install tests passed for $arch"

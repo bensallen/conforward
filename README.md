@@ -474,7 +474,7 @@ goreleaser 2.20.6.
 
 ```sh
 go install github.com/goreleaser/goreleaser/v2@v2.20.6
-make snapshot       # build both architectures and all distributions into dist/
+make snapshot       # build generic Linux packages for both architectures into dist/
 make test-rpm       # also install-test the native architecture in podman
 ```
 
@@ -482,9 +482,10 @@ make test-rpm       # also install-test the native architecture in podman
 (UBI). It runs the native architecture only. An aarch64 build needs an
 aarch64 host for the same runtime test.
 
-The build produces `conforward` and `conforward-mockbmc` RPMs for x86_64
-and aarch64, with release suffixes `.sles15`, `.suse16`, and `.el10`.
-Both package architectures use cgo and glibc NSS. Zig targets glibc 2.34,
+The build produces one `conforward` RPM and one `conforward-mockbmc` RPM
+per architecture for generic Linux. The same package works on SLES 15 SP7,
+openSUSE 16, and RHEL 10. Both package architectures use cgo and glibc NSS.
+Zig targets glibc 2.34,
 which is older than the glibc in all three targets. goreleaser builds local
 artifacts only; it does not publish a release. The RPMs are unsigned.
 
@@ -492,7 +493,7 @@ Install the main package, then replace the disabled example inventory and
 set `collect` in `/etc/conforward/conforward.yaml`:
 
 ```sh
-sudo zypper install ./dist/conforward-VERSION-1.sles15.x86_64.rpm  # or dnf
+sudo zypper install ./dist/conforward-VERSION-1.x86_64.rpm  # or dnf
 sudo conforwardd collector --check
 sudo systemctl enable --now conforward-collector.service conforward-frontend.service
 ```

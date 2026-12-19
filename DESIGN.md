@@ -1322,8 +1322,7 @@ metrics:
 - Unit paths are the same on all three distributions. RHEL 10 and
   openSUSE 16 use `sysusers.d`. SLES 15 SP7 supports sysusers too, and the
   package also adds `%pre` fallback scripts. One goreleaser `nfpms` entry
-  per package and distribution sets the `release` suffix (`.el10`,
-  `.sles15`, `.suse16`).
+  per package builds the same Linux RPM for every supported distribution.
 - The installed inventory contains one disabled example node. The default
   config has the console off and passes `--check` with zero consoles. Both
   the config and inventory are `%config(noreplace)`. Package scripts do not

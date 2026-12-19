@@ -44,7 +44,7 @@ archives:
 
 nfpms:
   - &rpm
-    id: conforward-sles15
+    id: conforward-linux
     package_name: conforward
     ids: [conforwardd, conforward]
     vendor: conforward
@@ -55,7 +55,7 @@ nfpms:
       Includes the collector, frontend, user CLI, and systemd units.
     license: BSD-3-Clause
     formats: [rpm]
-    release: 1.sles15
+    release: 1
     file_name_template: "{{ .ConventionalFileName }}"
     bindir: /usr/bin
     contents: &rpm-contents
@@ -107,14 +107,8 @@ nfpms:
     rpm:
       summary: BMC serial console collector and user CLI
       compression: xz
-  - <<: *rpm
-    id: conforward-suse16
-    release: 1.suse16
-  - <<: *rpm
-    id: conforward-el10
-    release: 1.el10
   - &mock-rpm
-    id: conforward-mockbmc-sles15
+    id: conforward-mockbmc-linux
     package_name: conforward-mockbmc
     ids: [mockbmc]
     vendor: conforward
@@ -123,7 +117,7 @@ nfpms:
     description: Mock BMC consoles for testing conforward.
     license: BSD-3-Clause
     formats: [rpm]
-    release: 1.sles15
+    release: 1
     file_name_template: "{{ .ConventionalFileName }}"
     bindir: /usr/bin
     contents: &mock-contents
@@ -134,12 +128,6 @@ nfpms:
     rpm:
       summary: Mock BMC consoles for testing conforward
       compression: xz
-  - <<: *mock-rpm
-    id: conforward-mockbmc-suse16
-    release: 1.suse16
-  - <<: *mock-rpm
-    id: conforward-mockbmc-el10
-    release: 1.el10
 
 checksum:
   name_template: checksums.txt
