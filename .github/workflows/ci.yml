@@ -1,0 +1,123 @@
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: '1.27.5'
+
+jobs:
+  go-test:
+    name: Go test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: cgo, race
+            cgo: '1'
+            tags: netgo
+            test_args: -race -cover
+          - name: pure Go
+            cgo: '0'
+            tags: osusergo
+            test_args: -cover
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Check formatting
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            printf 'Run gofmt on:\n%s\n' "$files"
+            exit 1
+          fi
+      - name: Vet
+        run: go vet -tags '${{ matrix.tags }}' ./...
+        env:
+          CGO_ENABLED: ${{ matrix.cgo }}
+      - name: Test
+        run: go test -timeout 900s -tags '${{ matrix.tags }}' ${{ matrix.test_args }} ./...
+        env:
+          CGO_ENABLED: ${{ matrix.cgo }}
+
+  integration:
+    name: Integration and interoperability
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Install test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes podman uidmap ipmitool freeipmi-tools openssh-client openssl
+      - name: Install websocat
+        run: |
+          curl --fail --silent --show-error --location \
+            https://github.com/vi/websocat/releases/download/v1.14.2/websocat.x86_64-unknown-linux-musl \
+            --output "$RUNNER_TEMP/websocat"
+          echo 'cd26f92cb507f620e2d54fe6e126f4dc191f3eee90f2b53bccf07eac0645ec84  '"$RUNNER_TEMP/websocat" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/websocat"
+          "$RUNNER_TEMP/websocat" --version
+      - name: Kafka integration tests
+        run: go test -timeout 900s -tags kafka ./pkg/sink/kafka ./pkg/history
+      - name: Mock BMC and OpenSSH interoperability tests
+        run: go test -timeout 300s ./pkg/mock/... ./pkg/frontend ./pkg/sshauth
+        env:
+          WEBSOCAT: ${{ runner.temp }}/websocat
+      - name: Scale harness smoke tests
+        run: |
+          export CONFORWARD_SCALE_NODES=20 CONFORWARD_SCALE_SECONDS=2 CONFORWARD_SCALE_FLUSH=1s CONFORWARD_SCALE_FILE=1
+          go test -timeout 120s -run TestScaleDaemon -v ./internal/daemon
+          export CONFORWARD_SCALE_PROTOCOL=websocket
+          go test -timeout 120s -run TestScaleDaemon -v ./internal/daemon
+
+  fuzz:
+    name: Short fuzz runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Fuzz every target for 5 seconds
+        run: ./.github/scripts/fuzz.sh 5s
+
+  rpm:
+    name: RPM build and installation
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: v2.20.6
+          install-only: true
+      - name: Install podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes podman uidmap
+      - name: Build and test RPM packages
+        run: make test-rpm
