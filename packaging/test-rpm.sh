@@ -39,11 +39,11 @@ getent passwd conforward-frontend
 id conforward | grep -F conforward-feed
 id conforward-frontend | grep -F conforward-feed
 
-/usr/bin/conforwardd --version | grep -F 'group lookup: nss'
+/usr/bin/conforwardd collector --version | grep -F 'group lookup: nss'
 /usr/bin/conforward --version
 /usr/bin/mockbmc --help >/dev/null
-/usr/bin/conforwardd --check | grep -F '0 consoles'
-runuser -u conforward -- /usr/bin/conforwardd --check | grep -F '0 consoles'
+/usr/bin/conforwardd collector --check | grep -F '0 consoles'
+runuser -u conforward -- /usr/bin/conforwardd collector --check | grep -F '0 consoles'
 runuser -u conforward-frontend -- /usr/bin/conforwardd frontend --check | grep -F '0 consoles'
 if command -v systemd-analyze >/dev/null; then
 	systemd-analyze verify /usr/lib/systemd/system/conforwardd.service \
@@ -62,7 +62,7 @@ rpm -V conforward conforward-mockbmc
 echo '# local setting: preserved' >>/etc/conforward/conforward.yaml
 rpm --reinstall "$main"
 grep -F '# local setting: preserved' /etc/conforward/conforward.yaml
-/usr/bin/conforwardd --check | grep -F '0 consoles'
+/usr/bin/conforwardd collector --check | grep -F '0 consoles'
 
 rpm -e conforward-mockbmc conforward
 test ! -e /usr/bin/conforwardd

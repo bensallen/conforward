@@ -1,6 +1,6 @@
 // Command conforwardd collects BMC serial consoles and forwards them to
-// files, Kafka, and the frontend. "conforwardd frontend" runs the
-// frontend, which serves the consoles to SSH users.
+// files, Kafka, and the frontend. "conforwardd collector" runs collectors,
+// and "conforwardd frontend" serves the consoles to SSH users.
 package main
 
 import (
@@ -34,9 +34,20 @@ type options struct {
 
 func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	o := &options{}
-	name := "conforwardd"
-	if len(args) > 0 && args[0] == "frontend" {
+	if len(args) == 0 {
+		return nil, errors.New("want collector or frontend (use --help)")
+	}
+	name := ""
+	help := false
+	switch args[0] {
+	case "collector":
+		name, args = "conforwardd collector", args[1:]
+	case "frontend":
 		o.frontend, name, args = true, "conforwardd frontend", args[1:]
+	case "-h", "--help":
+		name, help, args = "conforwardd collector|frontend", true, args[1:]
+	default:
+		return nil, fmt.Errorf("unknown subcommand %q: want collector or frontend", args[0])
 	}
 	fs := pflag.NewFlagSet(name, pflag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -45,6 +56,11 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	fs.BoolVar(&o.version, "version", false, "print the version and exit")
 	fs.StringVar(&o.logLevel, "log-level", "info", "log level: debug, info, warn, or error")
 	fs.StringVar(&o.logFormat, "log-format", "json", "log format: json, text, or journal")
+	if help {
+		fmt.Fprintf(stderr, "usage: %s [flags]\n", name)
+		fs.PrintDefaults()
+		return nil, pflag.ErrHelp
+	}
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}

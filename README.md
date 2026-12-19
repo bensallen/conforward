@@ -11,7 +11,7 @@ packaging are implemented. Metrics remain unfinished. See
 
 ## Components
 
-- `conforwardd`: collectors, rings, file and Kafka sinks, and the feed socket.
+- `conforwardd collector`: collectors, rings, file and Kafka sinks, and the feed socket.
 - `conforwardd frontend`: SSH console, authorization, attach, tail, and
   history. It reads the collector over a local socket, so user work does not
   run in the collector process.
@@ -19,8 +19,9 @@ packaging are implemented. Metrics remain unfinished. See
   follows redirects to the instance that owns a node.
 - `mockbmc`: mock SSH, IPMI, and websocket BMCs for testing.
 
-The same YAML file configures both daemon processes. `conforwardd --check`
-validates it and the inventory without opening BMC connections.
+The same YAML file configures both daemon processes. `conforwardd collector
+--check` validates it and the inventory without opening BMC connections.
+The `collector` and `frontend` subcommands are required.
 
 ## Mock BMCs
 
@@ -191,17 +192,22 @@ node0001:
 ```yaml
 node0001:
   bmc: bmc1
+  bmcuser: ADMIN
+  bmcpassword: {credential: openbmc-password}
   conforward:
     protocol: websocket
     websocket:
       port: 443
       path: /console0
-      auth:
-        user: ADMIN
-        password: {credential: openbmc-password}
       tls:
         ca_file: /etc/conforward/tls/openbmc-ca.pem
 ```
+
+When `client_cert` and `client_key` are both unset, an omitted
+`websocket.auth.user` or `password` falls back to `bmcuser` or
+`bmcpassword`. With mTLS, these inventory credentials are not added
+automatically. To combine mTLS with Basic auth, specify both authentication
+methods explicitly under `websocket.auth`.
 
 **OpenBMC websocket with mTLS:**
 
@@ -329,7 +335,7 @@ membership and proxying are outside v1.
 ### Service management
 
 ```sh
-sudo conforwardd --check
+sudo conforwardd collector --check
 sudo conforwardd frontend --check
 sudo systemctl enable --now conforwardd.service conforwardd-frontend.service
 
@@ -487,7 +493,7 @@ set `collect` in `/etc/conforward/conforward.yaml`:
 
 ```sh
 sudo zypper install ./dist/conforward-VERSION-1.sles15.x86_64.rpm  # or dnf
-sudo conforwardd --check
+sudo conforwardd collector --check
 sudo systemctl enable --now conforwardd.service conforwardd-frontend.service
 ```
 

@@ -47,15 +47,19 @@ func TestRunFlags(t *testing.T) {
 		wantOut string
 		wantErr string
 	}{
-		{"version", []string{"--version"}, "conforwardd dev (group lookup: ", ""},
-		{"check", []string{"-c", cfg, "--check"}, ": ok, 1 consoles", ""},
-		{"check invalid", []string{"-c", filepath.Join(t.TempDir(), "nope"), "--check"}, "", "nope"},
+		{"version", []string{"collector", "--version"}, "conforwardd dev (group lookup: ", ""},
+		{"check", []string{"collector", "-c", cfg, "--check"}, ": ok, 1 consoles", ""},
+		{"check invalid", []string{"collector", "-c", filepath.Join(t.TempDir(), "nope"), "--check"}, "", "nope"},
 		{"help", []string{"--help"}, "", pflag.ErrHelp.Error()},
-		{"bad flag", []string{"--bogus"}, "", "bogus"},
-		{"args", []string{"extra"}, "", "unexpected arguments"},
-		{"log level", []string{"-c", cfg, "--log-level", "loud"}, "", "--log-level"},
-		{"log format", []string{"-c", cfg, "--log-format", "xml"}, "", "--log-format"},
-		{"config", []string{"-c", filepath.Join(t.TempDir(), "nope")}, "", "nope"},
+		{"no subcommand", nil, "", "want collector or frontend"},
+		{"bare version", []string{"--version"}, "", "want collector or frontend"},
+		{"bare check", []string{"-c", cfg, "--check"}, "", "want collector or frontend"},
+		{"unknown subcommand", []string{"extra"}, "", "unknown subcommand"},
+		{"bad flag", []string{"collector", "--bogus"}, "", "bogus"},
+		{"args", []string{"collector", "extra"}, "", "unexpected arguments"},
+		{"log level", []string{"collector", "-c", cfg, "--log-level", "loud"}, "", "--log-level"},
+		{"log format", []string{"collector", "-c", cfg, "--log-format", "xml"}, "", "--log-format"},
+		{"config", []string{"collector", "-c", filepath.Join(t.TempDir(), "nope")}, "", "nope"},
 		{"frontend check", []string{"frontend", "-c", cfg, "--check"}, ": ok, 1 consoles", ""},
 		{"frontend args", []string{"frontend", "extra"}, "", "unexpected arguments"},
 		{"frontend mode off", []string{"frontend", "-c", cfg}, "", "console.mode is off"},
@@ -82,7 +86,7 @@ func TestRunSignals(t *testing.T) {
 			var errb syncBuf
 			done := make(chan error, 1)
 			go func() {
-				done <- run(context.Background(), []string{"-c", cfg, "--log-format", format}, &bytes.Buffer{}, &errb)
+				done <- run(context.Background(), []string{"collector", "-c", cfg, "--log-format", format}, &bytes.Buffer{}, &errb)
 			}()
 			waitLog(t, &errb, "consoles started", done)
 

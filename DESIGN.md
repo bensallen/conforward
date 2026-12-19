@@ -1104,10 +1104,11 @@ websocket frontend can be added with the web UI.
 - `conforward nodes [NODESET]` / `conforward status`
 - Admin: `conforward reconnect|rekey NODESET`,
   `conforward kick [--user USER] NODESET`, `conforward who [NODESET]`
-- `conforwardd [--config /etc/conforward/conforward.yaml] [--check]
-  [--log-level LEVEL] [--log-format json|text|journal] [--version]`. `SIGHUP`
-  reloads. `SIGINT` and `SIGTERM` stop the daemon after the sinks write
-  the remaining output.
+- `conforwardd collector|frontend [--config /etc/conforward/conforward.yaml]
+  [--check] [--log-level LEVEL] [--log-format json|text|journal] [--version]`.
+  The subcommand is required. `SIGHUP` reloads.
+  `SIGINT` and `SIGTERM` stop the daemon after the sinks write the remaining
+  output.
 - `mockbmc`
 
 `tail` and `grep` run in the frontend (see History). The CLI holds no
@@ -1303,7 +1304,7 @@ metrics:
   `os/user` then reads only `/etc/passwd` and `/etc/group`. Sites that use
   this build with sssd or LDAP must put groups in SSH certificates
   (`groups@conforward.github.io`) or in local files.
-- `conforwardd --version` and `conforward status` report which lookup
+- `conforwardd collector --version` and `conforward status` report which lookup
   is compiled in (`nss` or `files`), and the daemon logs it at startup.
 - README and the RPM docs describe both builds. CI tests both.
 
