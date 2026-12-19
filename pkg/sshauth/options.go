@@ -42,6 +42,9 @@ func ParseOptions(opts []string, loc *time.Location) (Options, error) {
 		}
 		switch name {
 		case "from":
+			if o.From != nil {
+				return Options{}, errors.New(`multiple "from" clauses`)
+			}
 			p, err := ParsePatterns(val)
 			if err != nil {
 				return Options{}, fmt.Errorf("from: %w", err)
@@ -52,7 +55,10 @@ func ParseOptions(opts []string, loc *time.Location) (Options, error) {
 			if err != nil {
 				return Options{}, err
 			}
-			o.Expiry = t
+			// OpenSSH uses the earliest of multiple expiry times.
+			if o.Expiry.IsZero() || t.Before(o.Expiry) {
+				o.Expiry = t
+			}
 		case "no-pty":
 			o.PTY = false
 		case "restrict":

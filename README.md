@@ -503,6 +503,10 @@ users, and changed configuration remain after package removal.
 
 ## Tests
 
+GitHub Actions runs both build modes, vet and formatting checks, Kafka and
+interoperability tests, short fuzz runs, and the RPM build/install tests.
+Fuzz every target locally with `.github/scripts/fuzz.sh 5s`.
+
 ```sh
 go test -race -cover ./...
 CONFORWARD_SCALE_NODES=20000 go test -run TestScaleSSH -v ./pkg/mock/fleet/
