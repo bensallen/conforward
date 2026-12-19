@@ -75,7 +75,11 @@ func (a *app) console(ctx context.Context, c *client.Client, node string, opt cl
 	if err != nil {
 		return err
 	}
+	// Attach may deliver events while it returns. Publish s to msg under
+	// the same lock before starting the input goroutine.
+	cio.mu.Lock()
 	cio.s = s
+	cio.mu.Unlock()
 	stop := context.AfterFunc(ctx, func() { s.Close() })
 	defer stop()
 	if a.tty != nil {
