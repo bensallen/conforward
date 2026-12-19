@@ -1,5 +1,5 @@
-github.com/bensallen/go-ipmi v0.9.3-0.20261219014047-0b97272d40e3 h1:uQb40O5ayfE2qCLdkZgqnrjXvDEO4eEjHUjLpj/LTtc=
-github.com/bensallen/go-ipmi v0.9.3-0.20261219014047-0b97272d40e3/go.mod h1:09+IrJAgPdIwDEl2eBPQ/61e5Pl1m0WoBczP2oUwTN8=
+github.com/bensallen/go-ipmi v0.9.3-0.20261219020530-8e10ab98a054 h1:SpSE+zU58W9+XhSi4Q75ekgdxDrFgHkGI15DvckF1LI=
+github.com/bensallen/go-ipmi v0.9.3-0.20261219020530-8e10ab98a054/go.mod h1:09+IrJAgPdIwDEl2eBPQ/61e5Pl1m0WoBczP2oUwTN8=
 github.com/bensallen/node_inventory v0.0.0-20261215201656-0590c57b2eb2 h1:C7xkvhR57AIaU+yRNzlK7shmM38PDdYCvta2AlH2Xg0=
 github.com/bensallen/node_inventory v0.0.0-20261215201656-0590c57b2eb2/go.mod h1:hIZWoWNtnZe47n3fZcRgWTQDNHFZqjCZp4NqtXthSJo=
 github.com/bensallen/nodeset v0.0.0-20261214224807-1e67ddf772aa h1:WSXdBOmlSy5Wq2E5O6oyQPgn86UljOPEaI+cp9WpR6g=
