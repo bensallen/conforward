@@ -469,7 +469,7 @@ See "Build and cgo" in [DESIGN.md](DESIGN.md).
 
 ### RPM packages
 
-Install zig and goreleaser. The builds were tested with zig 0.16.0 and
+Install zig and goreleaser. The builds were tested with zig 0.17.1 and
 goreleaser 2.20.6.
 
 ```sh
