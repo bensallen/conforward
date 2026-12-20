@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"regexp"
 	"slices"
@@ -77,6 +78,7 @@ func tailCmd(a *app, g *globals, fs *pflag.FlagSet) runFunc {
 	fs.IntVarP(&opt.Lines, "lines", "n", 0, "print the last LINES lines (default 10)")
 	fs.IntVarP(&opt.Bytes, "bytes", "c", 0, "print the last BYTES bytes")
 	fs.BoolVarP(&opt.Follow, "follow", "f", false, "print new output as it arrives")
+	raw := fs.Bool("raw", false, "write all control sequences to the terminal")
 	return func(ctx context.Context, args []string) error {
 		if err := operands("tail", args, 1, 1); err != nil {
 			return err
@@ -84,7 +86,7 @@ func tailCmd(a *app, g *globals, fs *pflag.FlagSet) runFunc {
 		if opt.Lines < 0 || opt.Bytes < 0 {
 			return usageError{errors.New("tail: -n and -c must not be negative")}
 		}
-		out := a.records(g, args[0])
+		out := a.records(g, args[0], *raw)
 		opt.Events = out.event
 		return a.withClient(ctx, g, func(c *client.Client) error {
 			err := c.Tail(ctx, args[0], opt, out.record)
@@ -100,6 +102,7 @@ func tailCmd(a *app, g *globals, fs *pflag.FlagSet) runFunc {
 func grepCmd(a *app, g *globals, fs *pflag.FlagSet) runFunc {
 	since := fs.String("since", "", "start of the search (default 24h before --until)")
 	until := fs.String("until", "", "end of the search (default now)")
+	raw := fs.Bool("raw", false, "write all control sequences to the terminal")
 	return func(ctx context.Context, args []string) error {
 		if err := operands("grep", args, 2, 2); err != nil {
 			return err
@@ -116,7 +119,7 @@ func grepCmd(a *app, g *globals, fs *pflag.FlagSet) runFunc {
 		if _, err := regexp.Compile(args[0]); err != nil {
 			return usageError{fmt.Errorf("grep: %w", err)}
 		}
-		out := a.records(g, args[1])
+		out := a.records(g, args[1], *raw)
 		opt.Events = out.event
 		return a.withClient(ctx, g, func(c *client.Client) error {
 			err := c.Grep(ctx, args[0], args[1], opt, out.record)
@@ -134,13 +137,18 @@ type recordWriter struct {
 	prefix  bool
 	partial map[string][]byte
 	enc     *json.Encoder
+	output  io.Writer
 }
 
-func (a *app) records(g *globals, nodes string) *recordWriter {
+func (a *app) records(g *globals, nodes string, raw bool) *recordWriter {
 	s, err := nodeset.Parse(nodes)
+	output := a.stdout
+	if !raw && terminalOutput(output) {
+		output = newTerminalFilter(output)
+	}
 	return &recordWriter{
 		a: a, json: g.json, prefix: err != nil || s.Len() != 1,
-		partial: map[string][]byte{}, enc: json.NewEncoder(a.stdout),
+		partial: map[string][]byte{}, enc: json.NewEncoder(a.stdout), output: output,
 	}
 }
 
@@ -161,7 +169,7 @@ func (w *recordWriter) record(r wire.Record) error {
 		return nil
 	}
 	if !w.prefix {
-		_, err := w.a.stdout.Write(r.Data)
+		_, err := w.output.Write(r.Data)
 		return err
 	}
 	var out []byte
@@ -180,14 +188,14 @@ func (w *recordWriter) record(r wire.Record) error {
 		delete(w.partial, r.Node)
 		p = p[i+1:]
 	}
-	_, err := w.a.stdout.Write(out)
+	_, err := w.output.Write(out)
 	return err
 }
 
 // flush prints partial lines.
 func (w *recordWriter) flush() {
 	for _, n := range nodeset.New(slices.Collect(maps.Keys(w.partial))...).Nodes() {
-		fmt.Fprintf(w.a.stdout, "%s: %s\n", wire.Printable(n), w.partial[n])
+		fmt.Fprintf(w.output, "%s: %s\n", wire.Printable(n), w.partial[n])
 	}
 	clear(w.partial)
 }

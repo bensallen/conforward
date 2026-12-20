@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -59,6 +60,11 @@ func (t *tty) Line(msg string) (string, error) {
 		return "", errors.Join(sshconfig.ErrNoPrompt, err)
 	}
 	return strings.TrimRight(s, "\r\n"), nil
+}
+
+func terminalOutput(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
 }
 
 func (t *tty) MakeRaw() (func(), error) {

@@ -360,7 +360,7 @@ func TestRecordWriterEvent(t *testing.T) {
 	var out, errb bytes.Buffer
 	a := &app{stdout: &out, stderr: &errb}
 	e := &wire.Event{Type: wire.EventNotice, Node: "n1", Message: "hi\x07"}
-	if err := a.records(&globals{}, "n1").record(wire.Record{Node: "n1", Event: e}); err != nil {
+	if err := a.records(&globals{}, "n1", false).record(wire.Record{Node: "n1", Event: e}); err != nil {
 		t.Fatal(err)
 	}
 	if errb.String() != "[conforward] hi \n" || out.Len() != 0 {

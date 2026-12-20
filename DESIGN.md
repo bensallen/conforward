@@ -829,6 +829,14 @@ output that match the RE2 pattern. `--until` defaults to now and
 `--since` to 24 hours before `--until`. T is RFC 3339, `YYYY-MM-DD`, or
 a duration ago (`90m`, `2h`, `7d`).
 
+On a terminal, `tail` and `grep` filter terminal control operations other
+than SGR styling. Colors and bold text work, but cursor-position queries
+cannot make the terminal answer after the command exits. The filter keeps
+state across records, bounds an incomplete sequence, and drops incomplete
+control strings at EOF. Pipe and file output is byte-for-byte unchanged.
+`--raw` disables the check. Interactive `console` keeps raw terminal I/O,
+so a live host can negotiate with the user's terminal.
+
 `conforward console node01` adds escape handling (`~.` detach, `~B`
 break, `~m` ro/rw, `~?` help, `~w` who, `~F` takeover), a scrollback replay option and
 structured error messages. As in ssh, an escape is recognized only

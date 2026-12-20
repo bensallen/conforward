@@ -20,7 +20,7 @@ func FuzzRecordWriter(f *testing.F) {
 		}
 		var out, errb bytes.Buffer
 		a := &app{stdout: &out, stderr: &errb}
-		w := a.records(&globals{}, "n[1-2]")
+		w := a.records(&globals{}, "n[1-2]", false)
 		n := int(split) % (len(d1) + 1)
 		for _, r := range []wire.Record{{Node: name, Data: d1[:n]}, {Node: "n2", Data: d2}, {Node: name, Data: d1[n:]}} {
 			if err := w.record(r); err != nil {

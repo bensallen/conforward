@@ -434,6 +434,12 @@ conforward grep --since 2026-12-17 --until 2026-12-18 'error' node0001
 conforward grep --since 90m --until 2026-12-18T16:00:00Z 'fail' node0001
 ```
 
+On a terminal, `tail` and `grep` preserve text and SGR colors while removing
+cursor movement, terminal reset, and status-query sequences. This prevents
+old boot output from querying your terminal after the command exits. Output
+to a pipe or file is unchanged. Add `--raw` to pass all control sequences
+through. `conforward console` keeps raw terminal I/O.
+
 Patterns use Go RE2 syntax. `--until` defaults to now, and `--since` to 24
 hours before it. Durations such as `90m`, `2h`, and `7d` mean that long ago.
 Multi-node text output has a `node: ` prefix. Add `--json` for JSON lines.

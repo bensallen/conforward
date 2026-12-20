@@ -35,8 +35,8 @@ const usage = `usage: conforward [OPTIONS] COMMAND [ARGS]
 
 commands:
   console [--ro|--rw] [--replay SIZE] [-e CHAR] NODE
-  tail [-n LINES|-c BYTES] [-f] NODESET
-  grep [--since TIME] [--until TIME] PATTERN NODESET
+  tail [-n LINES|-c BYTES] [-f] [--raw] NODESET
+  grep [--since TIME] [--until TIME] [--raw] PATTERN NODESET
   nodes [NODESET]
   status
 admin commands:
@@ -179,8 +179,8 @@ func (a *app) main(ctx context.Context, args []string) error {
 
 var commandUsage = map[string]string{
 	"console":   "console [--ro|--rw] [--replay SIZE] [-e CHAR] NODE",
-	"tail":      "tail [-n LINES|-c BYTES] [-f] NODESET",
-	"grep":      "grep [--since TIME] [--until TIME] PATTERN NODESET",
+	"tail":      "tail [-n LINES|-c BYTES] [-f] [--raw] NODESET",
+	"grep":      "grep [--since TIME] [--until TIME] [--raw] PATTERN NODESET",
 	"nodes":     "nodes [NODESET]",
 	"status":    "status",
 	"who":       "who [NODESET]",
