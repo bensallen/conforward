@@ -109,6 +109,6 @@ func escapeHelp(ch byte) string {
  %[1]sw   - list the users on this console (admin)
  %[1]s?   - this message
  %[1]s%[1]s   - send the escape character
-(Escape sequences are only recognized after a newline.)
+(Escapes are only recognized immediately after a newline.)
 `, e)
 }
