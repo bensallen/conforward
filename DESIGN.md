@@ -172,8 +172,8 @@ from [d/2, d]. The backoff resets after a session stays up for 30s.
 - **IPMI break**: `Client.SOLBreak(ctx)` sends an empty Generate BREAK
   packet through the active stream's sequence and acknowledgement path.
   `Break()` delegates to it. A response acknowledges the SOL packet, not how
-  the host handled the break. go.mod replaces go-ipmi with the commit on
-  `bensallen/go-ipmi` `sol-break` while that API is in upstream review.
+  the host handled the break. This API is included in upstream go-ipmi, so
+  no fork replacement is needed.
 - Errors: go-ipmi flattens per-suite connect errors with `%v`, so the
   collector matches the error text. RAKP mismatch, unauthorized name and
   role errors are `ErrAuth`. These are `ErrBusy`: "No resources to create
