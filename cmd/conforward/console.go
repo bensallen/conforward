@@ -53,7 +53,7 @@ type consoleIO struct {
 	s   *client.Session
 	esc *escaper
 
-	mu  sync.Mutex // serializes stderr writes
+	mu  sync.Mutex // protects raw and serializes stderr writes
 	raw bool
 }
 
@@ -84,7 +84,9 @@ func (a *app) console(ctx context.Context, c *client.Client, node string, opt cl
 	defer stop()
 	if a.tty != nil {
 		if restore, err := a.tty.MakeRaw(); err == nil {
+			cio.mu.Lock()
 			cio.raw = true
+			cio.mu.Unlock()
 			defer restore()
 		}
 	}
@@ -99,7 +101,10 @@ func (a *app) console(ctx context.Context, c *client.Client, node string, opt cl
 		s.Close()
 	}
 	err = errors.Join(s.Wait(), copyErr)
-	if cio.raw {
+	cio.mu.Lock()
+	raw := cio.raw
+	cio.mu.Unlock()
+	if raw {
 		cio.msg("\n")
 	}
 	return err
