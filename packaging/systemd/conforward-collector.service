@@ -29,6 +29,7 @@ CPUWeight=1000
 # Secrets: create with systemd-creds encrypt, then refer to them in the
 # config as {credential: NAME}.
 #LoadCredentialEncrypted=ipmi:/etc/conforward/credstore/ipmi.cred
+#LoadCredentialEncrypted=conforward-kafka-password:/etc/conforward/credstore/conforward-kafka-password.cred
 
 NoNewPrivileges=yes
 ProtectSystem=strict

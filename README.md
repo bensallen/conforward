@@ -282,11 +282,11 @@ sinks:
       ca_file: /etc/conforward/tls/kafka-ca.pem
       # Optional client certificate:
       # cert_file: /etc/conforward/tls/kafka-client.crt
-      # key_file: {credential: kafka-client-key}
+      # key_file: {credential: conforward-kafka-client-key}
     sasl:
       mechanism: SCRAM-SHA-512
       username: conforward
-      password: {credential: kafka-password}
+      password: {credential: conforward-kafka-password}
 
 history:
   enabled: true
@@ -298,7 +298,7 @@ history:
     sasl:
       mechanism: SCRAM-SHA-512
       username: conforward-ro
-      password: {credential: kafka-ro-password}
+      password: {credential: conforward-kafka-ro-password}
   max_scan_bytes: 256MiB
   max_tail_bytes: 32MiB
   max_reads: 4

@@ -32,7 +32,7 @@ sinks:
     sasl:
       mechanism: SCRAM-SHA-512
       username: conforward
-      password: { credential: kafka-password }
+      password: { credential: conforward-kafka-password }
 
 history:
   enabled: true
@@ -41,7 +41,7 @@ history:
     sasl:
       mechanism: SCRAM-SHA-512
       username: conforward-ro
-      password: { credential: kafka-ro-password }
+      password: { credential: conforward-kafka-ro-password }
 
 console:
   trusted_user_ca_keys: /etc/conforward/user_ca.pub

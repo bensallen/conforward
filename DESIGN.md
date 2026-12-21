@@ -564,7 +564,7 @@ sinks:
     sasl:
       mechanism: SCRAM-SHA-512   # PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512 | OAUTHBEARER | GSSAPI
       username: conforward
-      password: { credential: kafka-password }   # see Credentials
+      password: { credential: conforward-kafka-password }   # see Credentials
     compression: zstd
     linger: 50ms
     max_buffered_bytes: 1GiB
@@ -617,7 +617,7 @@ history:
     sasl:                 # TLS and SASL never default
       mechanism: SCRAM-SHA-512
       username: conforward-ro
-      password: { credential: kafka-ro-password }
+      password: { credential: conforward-kafka-ro-password }
   max_scan_bytes: 256MiB
   max_tail_bytes: 32MiB
   max_reads: 4
