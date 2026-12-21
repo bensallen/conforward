@@ -22,6 +22,9 @@ CPUWeight=100
 # history.kafka secrets: create with systemd-creds encrypt, then refer to
 # them in the config as {credential: NAME}.
 #LoadCredentialEncrypted=conforward-kafka-ro-password:/etc/conforward/credstore/conforward-kafka-ro-password.cred
+# AppRole credentials when history.kafka uses {vault: ...} references:
+#LoadCredentialEncrypted=vault_role_id:/etc/conforward/credstore/vault-role-id.cred
+#LoadCredentialEncrypted=vault_secret_id:/etc/conforward/credstore/vault-secret-id.cred
 # Uncomment for a console.listen port below 1024.
 #AmbientCapabilities=CAP_NET_BIND_SERVICE
 #CapabilityBoundingSet=CAP_NET_BIND_SERVICE

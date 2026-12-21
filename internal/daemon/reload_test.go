@@ -44,6 +44,10 @@ func TestReload(t *testing.T) {
 	if err := d.Reload(); err == nil || !strings.Contains(err.Error(), "shard") {
 		t.Fatalf("Reload with a shard change: %v", err)
 	}
+	e.config("node[1-2]", sinks+"vault: {addr: https://vault.example}\n")
+	if err := d.Reload(); err == nil || !strings.Contains(err.Error(), "vault changed") {
+		t.Fatalf("Reload with a Vault change: %v", err)
+	}
 
 	// Remove node2, move node1 to websocket, add node3, and change a setting
 	// that needs a restart.
@@ -198,6 +202,7 @@ func TestFrontendReload(t *testing.T) {
 	}{
 		{"invalid", "", "bogus: 1\n", "bogus"},
 		{"shard", "", "shard: {self: a:1, members: [a:1, b:1]}\n", "shard"},
+		{"vault", "", "vault: {addr: https://vault.example}\n", "vault changed"},
 		{"mode off", "console:\n", "console:\n  mode: off\n", "console.mode is off"},
 	}
 	for _, tt := range tests {

@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/bensallen/node_inventory/secret"
 	"github.com/bensallen/nodeset"
 
 	"github.com/bensallen/conforward/pkg/config"
@@ -34,11 +35,12 @@ type Frontend struct {
 	version string
 	log     *slog.Logger
 
-	cfg  atomic.Pointer[config.Config]
-	feed *feed.Client
-	srv  *frontend.Server
-	ln   net.Listener
-	hist *history.Reader // nil without history
+	cfg   atomic.Pointer[config.Config]
+	feed  *feed.Client
+	vault secret.VaultBackend
+	srv   *frontend.Server
+	ln    net.Listener
+	hist  *history.Reader // nil without history
 }
 
 // NewFrontend loads the config, creates the SSH server, and listens on
@@ -56,6 +58,9 @@ func NewFrontend(opts Options) (*Frontend, error) {
 		return nil, errors.New("console.mode is off; the frontend has nothing to serve")
 	}
 	f := &Frontend{path: opts.ConfigPath, version: opts.Version, log: opts.Logger}
+	if f.vault, err = newVaultBackend(cfg); err != nil {
+		return nil, err
+	}
 	f.cfg.Store(cfg)
 	key, created, err := sshauth.LoadOrCreateHostKey(cs.HostKey)
 	if err != nil {
@@ -98,7 +103,7 @@ func NewFrontend(opts Options) (*Frontend, error) {
 		Logger:                 f.log,
 	}
 	if cfg.History.Enabled {
-		hc, err := historyConfig(cfg.History.Kafka, f.log)
+		hc, err := historyConfig(cfg.History.Kafka, f.log, f.vault)
 		if err != nil {
 			return nil, fmt.Errorf("history.kafka: %w", err)
 		}
@@ -157,7 +162,7 @@ func (f *Frontend) Run(ctx context.Context) error {
 }
 
 // Reload reads the config again and applies the policy and the audit
-// level. An invalid config, or one that changes shard, leaves the
+// level. An invalid config, or one that changes shard or Vault, leaves the
 // running config in effect. Other settings that need a restart are
 // logged and ignored.
 func (f *Frontend) Reload() error {
@@ -168,6 +173,9 @@ func (f *Frontend) Reload() error {
 	old := f.cfg.Load()
 	if !reflect.DeepEqual(old.Shard, nc.Shard) {
 		return errors.New("shard changed; restart to apply it")
+	}
+	if !reflect.DeepEqual(old.Vault, nc.Vault) {
+		return errors.New("vault changed; restart to apply it")
 	}
 	if nc.Console.Mode == "off" {
 		return errors.New("console.mode is off; stop the frontend to apply it")

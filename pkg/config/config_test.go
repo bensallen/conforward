@@ -137,6 +137,25 @@ func TestEmptyAndHostnameFallback(t *testing.T) {
 	}
 }
 
+func TestVaultConfig(t *testing.T) {
+	c, err := parseT(t, "vault: {addr: https://vault.example, namespace: example, max_concurrent: 4}", "n1: {bmc: b, bmcuser: u, bmcpassword: {vault: app/data/bmc, key: password}, conforward: {protocol: ipmi}}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := c.Nodes()[0].IPMI.Password, (secret.Ref{Vault: "app/data/bmc", Key: "password"}); got != want {
+		t.Fatalf("password = %+v, want %+v", got, want)
+	}
+	if c.Vault == nil || c.Vault.Addr != "https://vault.example" || c.Vault.Namespace != "example" || c.Vault.MaxConcurrent != 4 {
+		t.Fatalf("vault = %+v", c.Vault)
+	}
+	if _, err := parseT(t, "", "n1: {bmc: b, bmcpassword: {vault: app/data/bmc}, conforward: {protocol: ipmi}}"); err == nil || !strings.Contains(err.Error(), "require the vault configuration") {
+		t.Fatalf("missing Vault configuration: %v", err)
+	}
+	if _, err := parseT(t, "vault: {addr: https://vault.example, unknown: true}", "n1: {conforward: {enabled: false}}"); err == nil || !strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("unknown Vault setting: %v", err)
+	}
+}
+
 func TestRelativeInventory(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "inv"), 0o700); err != nil {
@@ -364,6 +383,7 @@ func TestRestartRequired(t *testing.T) {
 		{"ro", func(c *Config) { c.Console.Mode = "ro" }, nil},
 		{"off", func(c *Config) { c.Console.Mode = "off" }, []string{"console.mode"}},
 		{"feed", func(c *Config) { c.Feed.Socket = "/run/x.sock" }, []string{"feed"}},
+		{"vault", func(c *Config) { c.Vault = &secret.VaultConfig{Addr: "https://vault.example"} }, []string{"vault"}},
 		{"listen", func(c *Config) { c.Console.Listen = ":1" }, nil},
 	} {
 		changed, _ = Load("testdata/example.yaml")
@@ -383,6 +403,7 @@ func TestRestartRequired(t *testing.T) {
 		{"feed", func(c *Config) { c.Feed.Socket = "/run/x.sock" }, []string{"feed"}},
 		{"kafka", func(c *Config) { c.Sinks.Kafka.Brokers = nil }, nil},
 		{"history", func(c *Config) { c.History.MaxReads = 9 }, []string{"history"}},
+		{"vault", func(c *Config) { c.Vault = &secret.VaultConfig{Addr: "https://vault.example"} }, []string{"vault"}},
 	} {
 		changed, _ = Load("testdata/example.yaml")
 		tt.change(changed)

@@ -241,6 +241,7 @@ one of these references. SSH `auth.key_file` is a filesystem path instead.
 password: {credential: openbmc-password}   # systemd credential
 password: {file: /etc/conforward/secrets/openbmc}
 password: {env: CONFORWARD_BMC_PASSWORD}
+password: {vault: app/data/bmc/openbmc, key: password}
 ```
 
 `credential` is recommended for the packaged services. Create credentials
@@ -261,6 +262,35 @@ Use `file` references with ownership that lets only the intended process
 read the secret. `env` references are convenient for development. Inline
 secrets require `allow_plaintext_secrets: true` and are not recommended for
 production.
+
+Vault references use KV v2 paths in the form `mount/data/path/to/secret`. The
+`key` field defaults to `value`. Add a top-level `vault` section when any
+secret uses a Vault reference:
+
+```yaml
+vault:
+  addr: https://vault.example.com
+  # namespace: example                 # optional Vault Enterprise namespace
+  # ca_file: /etc/conforward/tls/vault-ca.pem
+  max_concurrent: 8                   # default 8, maximum 64
+  timeout_seconds: 10                 # default 10, maximum 3600
+```
+
+AppRole credentials come from `vault_role_id` and `vault_secret_id` in the
+service's `$CREDENTIALS_DIRECTORY`. Create them as systemd encrypted
+credentials and load them only into processes that resolve Vault secrets:
+
+```ini
+[Service]
+LoadCredentialEncrypted=vault_role_id:/etc/conforward/credstore/vault-role-id.cred
+LoadCredentialEncrypted=vault_secret_id:/etc/conforward/credstore/vault-secret-id.cred
+```
+
+The Vault client uses HashiCorp's Go API. It caches the AppRole token until
+90% of its lease, deduplicates identical concurrent reads, and reads secret
+values on each resolution instead of caching them. A rejected token causes
+one fresh login and one retry. Errors omit Vault response bodies. Changing
+the `vault` configuration requires a restart; reload keeps the old config.
 
 ### Kafka and history
 

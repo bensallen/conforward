@@ -162,7 +162,7 @@ func TestClientCert(t *testing.T) {
 		{"key unresolved", junk, secret.Ref{Env: "CONFORWARD_TEST_UNSET"}, "CONFORWARD_TEST_UNSET"},
 		{"cert bad", junk, pw, "junk"},
 	} {
-		if _, err := clientCert(tt.cert, tt.key)(); err == nil || !strings.Contains(err.Error(), tt.want) {
+		if _, err := clientCert(tt.cert, tt.key, nil)(); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: err = %v, want %q", tt.name, err, tt.want)
 		}
 	}
@@ -225,7 +225,7 @@ func TestKafkaConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			kc, err := kafkaConfig(tt.k, "cf1", nil)
+			kc, err := kafkaConfig(tt.k, "cf1", nil, nil)
 			switch {
 			case err != nil:
 				if tt.want == "" || !strings.Contains(err.Error(), tt.want) {
@@ -245,7 +245,7 @@ func TestKafkaConfig(t *testing.T) {
 func TestHistoryConfig(t *testing.T) {
 	k := config.KafkaClient{Brokers: []string{"k:1"}, Topic: "t", ClientID: "ro",
 		SASL: &config.SASL{Mechanism: "SCRAM-SHA-256", Username: "ro", Password: secret.Ref{Plain: "pw"}}}
-	hc, err := historyConfig(k, slog.Default())
+	hc, err := historyConfig(k, slog.Default(), nil)
 	if err != nil || hc.Topic != "t" || hc.ClientID != "ro" || len(hc.Brokers) != 1 || hc.SASL.Name() != "SCRAM-SHA-256" || hc.TLS != nil || hc.Logger == nil {
 		t.Errorf("historyConfig = %+v, %v", hc, err)
 	}
@@ -272,6 +272,7 @@ func TestNewErrors(t *testing.T) {
 		want  string
 	}{
 		{"config", false, func(s string) string { return s + "bogus: 1\n" }, "bogus"},
+		{"vault", false, func(s string) string { return s + "vault: {addr: http://vault.example}\n" }, "HTTPS root URL"},
 		{"file sink", false, func(s string) string {
 			return s + "sinks:\n  file: {enabled: true, compress: lz4}\n"
 		}, "compress"},

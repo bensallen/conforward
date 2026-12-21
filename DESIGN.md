@@ -799,11 +799,12 @@ also reloads `conforward-frontend.service` (`PropagatesReloadTo=`).
   - the TOFU file, read again.
 - A changed console keeps its ring. Sinks and attached sessions continue
   across the reconnect.
-- A reload that changes `shard` fails. The old config stays in effect.
-- Needs a restart of the collector: `instance`, `feed`, a change to or
+- A reload that changes `shard` or `vault` fails. The old config stays in
+  effect. This keeps all active secret resolvers on the same Vault backend.
+- Needs a restart of the collector: `instance`, `vault`, `feed`, a change to or
   from `console.mode: off`, the other file sink settings, all Kafka sink
   settings, and `metrics`.
-- Needs a restart of the frontend: `instance`, `feed`, and the other
+- Needs a restart of the frontend: `instance`, `vault`, `feed`, and the other
   `console` settings. A frontend reload to `console.mode: off` fails.
 - A reload that changes a restart-only setting logs a warning and ignores
   it.
@@ -1167,7 +1168,7 @@ daemon rejects plain strings unless `allow_plaintext_secrets: true`.
 password: { file: /etc/conforward/creds/ipmi }   # must be 0600/0400, owned by service user
 password: { credential: ipmi }                    # systemd $CREDENTIALS_DIRECTORY/ipmi
 password: { env: IPMI_PASSWORD }
-password: { vault: { path: secret/data/bmc/ipmi, key: password } }   # v2
+password: { vault: secret/data/bmc/ipmi, key: password } # KV v2; key defaults to value
 ```
 
 Options, recommended first:
@@ -1180,9 +1181,12 @@ Options, recommended first:
 2. **Files with strict permissions**. The daemon checks permissions at
    load and refuses group- or world-readable files. Works with config
    management (Ansible Vault, SOPS) that puts files in place.
-3. **HashiCorp Vault / OpenBao**: short-lived tokens through AppRole or
-   cert auth. Suits sites with a unique password per BMC. Adds a
-   dependency, so it is planned for v2.
+3. **HashiCorp Vault KV v2 with AppRole**. The top-level `vault` section sets
+   an HTTPS address, optional namespace and CA bundle, and request limits.
+   `vault_role_id` and `vault_secret_id` come from systemd credentials. The
+   backend caches the token until 90% of its lease, deduplicates identical
+   concurrent reads, and does not cache secret values. Suits sites with a
+   unique password per BMC. Adds a Vault dependency.
 4. **SOPS/age-encrypted YAML fragments**: the decryption key comes through
    (1). Use this to keep secrets in git.
 5. **Per-BMC passwords** from a file per BMC, common for factory-unique

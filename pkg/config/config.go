@@ -25,6 +25,9 @@ type Config struct {
 	Instance string `yaml:"instance"`
 	// AllowPlaintextSecrets permits inline secret strings.
 	AllowPlaintextSecrets bool `yaml:"allow_plaintext_secrets"`
+	// Vault resolves Vault secret references. Startup validates this client
+	// configuration, but AppRole login waits until the first Vault reference.
+	Vault *secret.VaultConfig `yaml:"vault"`
 
 	// Inventory is the node inventory directory. A relative path is
 	// relative to the config file.

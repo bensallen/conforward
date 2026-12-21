@@ -19,6 +19,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/bensallen/node_inventory/secret"
+
 	"github.com/bensallen/conforward/pkg/collector"
 	"github.com/bensallen/conforward/pkg/collector/sshcon"
 	"github.com/bensallen/conforward/pkg/config"
@@ -51,6 +53,7 @@ type Daemon struct {
 	cfg     atomic.Pointer[config.Config]
 	limiter *collector.Limiter
 	agent   func() ([]ssh.Signer, error)
+	vault   secret.VaultBackend
 	files   *file.Sink
 	kafka   *kafka.Sink
 	feed    *feed.Server
@@ -84,6 +87,9 @@ func New(opts Options) (_ *Daemon, err error) {
 		hostKeys: map[string]*sshcon.HostKeys{},
 	}
 	d.cfg.Store(cfg)
+	if d.vault, err = newVaultBackend(cfg); err != nil {
+		return nil, err
+	}
 	d.limiter = collector.NewLimiter(func(bmc string) collector.Limit {
 		l := d.cfg.Load().Limit(bmc)
 		return collector.Limit{MaxSessions: l.MaxSessions, LoginInterval: l.LoginInterval.D()}
@@ -99,7 +105,7 @@ func New(opts Options) (_ *Daemon, err error) {
 		}
 	}
 	if cfg.Sinks.Kafka.Enabled {
-		kc, err := kafkaConfig(cfg.Sinks.Kafka, cfg.Instance, d.log)
+		kc, err := kafkaConfig(cfg.Sinks.Kafka, cfg.Instance, d.log, d.vault)
 		if err != nil {
 			return nil, err
 		}
@@ -203,8 +209,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 }
 
 // Reload reads the config again and applies it. An invalid config, or one
-// that changes shard, leaves the running config in effect. Other settings
-// that need a restart are logged and ignored.
+// that changes shard or Vault, leaves the running config in effect. Other
+// settings that need a restart are logged and ignored.
 func (d *Daemon) Reload() error {
 	nc, err := config.Load(d.path)
 	if err != nil {
@@ -213,6 +219,9 @@ func (d *Daemon) Reload() error {
 	old := d.cfg.Load()
 	if !reflect.DeepEqual(old.Shard, nc.Shard) {
 		return errors.New("shard changed; restart to apply it")
+	}
+	if !reflect.DeepEqual(old.Vault, nc.Vault) {
+		return errors.New("vault changed; restart to apply it")
 	}
 	for _, s := range config.RestartRequired(old, nc) {
 		d.log.Warn("reload ignores a setting that needs a restart", "setting", s)

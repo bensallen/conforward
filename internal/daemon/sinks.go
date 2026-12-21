@@ -37,7 +37,7 @@ func fileConfig(f config.FileSink, log *slog.Logger) file.Config {
 
 // kafkaConfig resolves the Kafka sink's secrets and builds its TLS and
 // SASL settings.
-func kafkaConfig(k config.KafkaSink, instance string, log *slog.Logger) (kafka.Config, error) {
+func kafkaConfig(k config.KafkaSink, instance string, log *slog.Logger, backend secret.VaultBackend) (kafka.Config, error) {
 	kc := kafka.Config{
 		Brokers:          k.Brokers,
 		Topic:            k.Topic,
@@ -49,26 +49,26 @@ func kafkaConfig(k config.KafkaSink, instance string, log *slog.Logger) (kafka.C
 		Logger:           log,
 	}
 	var err error
-	kc.TLS, kc.SASL, err = kafkaAuth(k.KafkaClient)
+	kc.TLS, kc.SASL, err = kafkaAuth(k.KafkaClient, backend)
 	return kc, err
 }
 
 // historyConfig resolves the history reader's secrets.
-func historyConfig(k config.KafkaClient, log *slog.Logger) (history.Config, error) {
+func historyConfig(k config.KafkaClient, log *slog.Logger, backend secret.VaultBackend) (history.Config, error) {
 	hc := history.Config{Brokers: k.Brokers, Topic: k.Topic, ClientID: k.ClientID, Logger: log}
 	var err error
-	hc.TLS, hc.SASL, err = kafkaAuth(k)
+	hc.TLS, hc.SASL, err = kafkaAuth(k, backend)
 	return hc, err
 }
 
 // kafkaAuth resolves a Kafka connection's secrets and builds its TLS and
 // SASL settings. Each is nil when not configured.
-func kafkaAuth(k config.KafkaClient) (*tls.Config, sasl.Mechanism, error) {
+func kafkaAuth(k config.KafkaClient, backend secret.VaultBackend) (*tls.Config, sasl.Mechanism, error) {
 	var tc *tls.Config
 	if t := k.TLS; t != nil {
 		files := kafka.TLSFiles{CAFile: t.CAFile, CertFile: t.CertFile, InsecureSkipVerify: t.InsecureSkipVerify}
 		if !t.KeyFile.IsZero() {
-			key, err := t.KeyFile.Resolve()
+			key, err := resolveSecret(t.KeyFile, backend)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -92,10 +92,10 @@ func kafkaAuth(k config.KafkaClient) (*tls.Config, sasl.Mechanism, error) {
 		Service:   s.GSSAPI.ServiceName,
 	}
 	var err error
-	if a.Password, err = resolveString(s.Password); err != nil {
+	if a.Password, err = resolveString(s.Password, backend); err != nil {
 		return nil, nil, err
 	}
-	if a.Token, err = resolveString(s.Token); err != nil {
+	if a.Token, err = resolveString(s.Token, backend); err != nil {
 		return nil, nil, err
 	}
 	m, err := kafka.Mechanism(a)
@@ -106,10 +106,10 @@ func kafkaAuth(k config.KafkaClient) (*tls.Config, sasl.Mechanism, error) {
 }
 
 // resolveString resolves r, or returns "" when r is empty.
-func resolveString(r secret.Ref) (string, error) {
+func resolveString(r secret.Ref, backend secret.VaultBackend) (string, error) {
 	if r.IsZero() {
 		return "", nil
 	}
-	b, err := r.Resolve()
+	b, err := resolveSecret(r, backend)
 	return string(b), err
 }

@@ -30,6 +30,9 @@ CPUWeight=1000
 # config as {credential: NAME}.
 #LoadCredentialEncrypted=ipmi:/etc/conforward/credstore/ipmi.cred
 #LoadCredentialEncrypted=conforward-kafka-password:/etc/conforward/credstore/conforward-kafka-password.cred
+# AppRole credentials for {vault: mount/data/path, key: password} references:
+#LoadCredentialEncrypted=vault_role_id:/etc/conforward/credstore/vault-role-id.cred
+#LoadCredentialEncrypted=vault_secret_id:/etc/conforward/credstore/vault-secret-id.cred
 
 NoNewPrivileges=yes
 ProtectSystem=strict

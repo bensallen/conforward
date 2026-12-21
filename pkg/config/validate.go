@@ -21,7 +21,10 @@ func oneOf(field, v string, allowed ...string) error {
 
 func (c *Config) checkSecret(field string, r secret.Ref) error {
 	if r.IsPlain() && !c.AllowPlaintextSecrets {
-		return fmt.Errorf("%s: inline secrets need allow_plaintext_secrets: true; use file, credential, or env", field)
+		return fmt.Errorf("%s: inline secrets need allow_plaintext_secrets: true; use file, credential, env, or vault", field)
+	}
+	if r.Vault != "" && c.Vault == nil {
+		return fmt.Errorf("%s: vault references require the vault configuration", field)
 	}
 	return nil
 }
@@ -216,6 +219,7 @@ func (c *changes) check(name string, a, b any) {
 func RestartRequired(old, new *Config) []string {
 	var out changes
 	out.check("instance", old.Instance, new.Instance)
+	out.check("vault", old.Vault, new.Vault)
 	out.check("shard", old.Shard, new.Shard)
 	of, nf := old.Sinks.File, new.Sinks.File
 	of.Path, nf.Path = "", ""
@@ -235,6 +239,7 @@ func RestartRequired(old, new *Config) []string {
 func FrontendRestartRequired(old, new *Config) []string {
 	var out changes
 	out.check("instance", old.Instance, new.Instance)
+	out.check("vault", old.Vault, new.Vault)
 	out.check("shard", old.Shard, new.Shard)
 	out.check("feed", old.Feed, new.Feed)
 	out.check("history", old.History, new.History)
