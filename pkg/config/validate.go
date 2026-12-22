@@ -39,6 +39,9 @@ func checkPort(field string, p int) error {
 // validate checks settings that do not depend on individual nodes.
 func (c *Config) validate() error {
 	var errs errList
+	if c.Vault != nil {
+		errs.add(c.Vault.Validate())
+	}
 	if c.Inventory == "" || c.Collect == "" {
 		errs.addf("inventory and collect are required")
 	}

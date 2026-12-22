@@ -3,7 +3,7 @@ module github.com/bensallen/conforward
 go 1.27.4
 
 require (
-	github.com/bensallen/node_inventory v0.0.0-20261221223452-c9816a9154ae
+	github.com/bensallen/node_inventory v0.0.0-20261222020652-0078a8c04a2c
 	github.com/bensallen/nodeset v0.0.0-20261214224807-1e67ddf772aa
 	github.com/bougou/go-ipmi v0.9.4-0.20261220035601-04dd4eba5a29
 	github.com/coder/websocket v1.8.16

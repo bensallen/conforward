@@ -289,8 +289,11 @@ LoadCredentialEncrypted=vault_secret_id:/etc/conforward/credstore/vault-secret-i
 The Vault client uses HashiCorp's Go API. It caches the AppRole token until
 90% of its lease, deduplicates identical concurrent reads, and reads secret
 values on each resolution instead of caching them. A rejected token causes
-one fresh login and one retry. Errors omit Vault response bodies. Changing
-the `vault` configuration requires a restart; reload keeps the old config.
+one fresh login and one retry. Errors omit Vault response bodies. Ambient
+`VAULT_*` settings do not override these fields: valid values are cleared or
+replaced, and malformed values can make the HashiCorp client constructor fail.
+Changing the `vault` configuration requires a restart; reload keeps the old
+config.
 
 ### Kafka and history
 

@@ -151,6 +151,9 @@ func TestVaultConfig(t *testing.T) {
 	if _, err := parseT(t, "", "n1: {bmc: b, bmcpassword: {vault: app/data/bmc}, conforward: {protocol: ipmi}}"); err == nil || !strings.Contains(err.Error(), "require the vault configuration") {
 		t.Fatalf("missing Vault configuration: %v", err)
 	}
+	if _, err := parseT(t, "vault: {addr: http://vault.example}", "n1: {conforward: {enabled: false}}"); err == nil || !strings.Contains(err.Error(), "HTTPS root URL") {
+		t.Fatalf("invalid Vault address: %v", err)
+	}
 	if _, err := parseT(t, "vault: {addr: https://vault.example, unknown: true}", "n1: {conforward: {enabled: false}}"); err == nil || !strings.Contains(err.Error(), "unknown") {
 		t.Fatalf("unknown Vault setting: %v", err)
 	}
