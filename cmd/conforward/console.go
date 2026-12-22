@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/spf13/pflag"
 
@@ -53,8 +54,8 @@ type consoleIO struct {
 	s   *client.Session
 	esc *escaper
 
-	mu  sync.Mutex // protects raw and serializes stderr writes
-	raw bool
+	mu  sync.Mutex // serializes stderr writes
+	raw atomic.Bool
 }
 
 // msg prints a local message on stderr. In raw mode, it ends lines
@@ -62,7 +63,7 @@ type consoleIO struct {
 func (cio *consoleIO) msg(s string) {
 	cio.mu.Lock()
 	defer cio.mu.Unlock()
-	if cio.raw {
+	if cio.raw.Load() {
 		s = strings.ReplaceAll(s, "\n", "\r\n")
 	}
 	fmt.Fprint(cio.a.stderr, s)
@@ -84,9 +85,7 @@ func (a *app) console(ctx context.Context, c *client.Client, node string, opt cl
 	defer stop()
 	if a.tty != nil {
 		if restore, err := a.tty.MakeRaw(); err == nil {
-			cio.mu.Lock()
-			cio.raw = true
-			cio.mu.Unlock()
+			cio.raw.Store(true)
 			defer restore()
 		}
 	}
@@ -101,10 +100,7 @@ func (a *app) console(ctx context.Context, c *client.Client, node string, opt cl
 		s.Close()
 	}
 	err = errors.Join(s.Wait(), copyErr)
-	cio.mu.Lock()
-	raw := cio.raw
-	cio.mu.Unlock()
-	if raw {
+	if cio.raw.Load() {
 		cio.msg("\n")
 	}
 	return err
