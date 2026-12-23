@@ -1339,6 +1339,9 @@ metrics:
   config has the console off and passes `--check` with zero consoles. Both
   the config and inventory are `%config(noreplace)`. Package scripts do not
   enable or start the units.
+- Snapshot versions place the UTC build time before the short commit. nFPM
+  maps them to RPM prereleases, so RPM orders newer builds above older ones
+  and below the corresponding tagged release. Tags do not add a timestamp.
 - `make snapshot` builds all artifacts. `make test-rpm` install-tests the
   native architecture in SLES 15 SP7 BCI, openSUSE Leap 16.0, and RHEL 10
   UBI containers. It checks users, config access as both service users,

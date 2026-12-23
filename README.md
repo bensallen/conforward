@@ -521,6 +521,10 @@ make test-rpm       # also install-test the native architecture in podman
 (UBI). It runs the native architecture only. An aarch64 build needs an
 aarch64 host for the same runtime test.
 
+Snapshot versions include the UTC build time before the short commit. Newer
+snapshots therefore have higher RPM versions and upgrade normally from a
+development repository. Tagged releases keep their normal release versions.
+
 The build produces one `conforward` RPM and one `conforward-mockbmc` RPM
 per architecture for generic Linux. The same package works on SLES 15 SP7,
 openSUSE 16, and RHEL 10. Both package architectures use cgo and glibc NSS.

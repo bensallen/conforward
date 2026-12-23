@@ -6,6 +6,10 @@ project_name: conforward
 release:
   disable: true
 
+# Put the build time before the commit so package comparisons are chronological.
+snapshot:
+  version_template: '{{ .Version }}-SNAPSHOT.{{ .Now.Format "20060102150405" }}-{{ .ShortCommit }}'
+
 before:
   hooks:
     - go mod verify
