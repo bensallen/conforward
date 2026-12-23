@@ -838,6 +838,14 @@ control strings at EOF. Pipe and file output is byte-for-byte unchanged.
 `--raw` disables the check. Interactive `console` keeps raw terminal I/O,
 so a live host can negotiate with the user's terminal.
 
+On a shared interactive terminal, `[conforward]` notices start on a fresh line.
+The native client coordinates only when stdout and stderr identify the same
+terminal. Stock SSH coordinates only PTY streams and cannot detect client-side
+redirection of those streams. Other streams and JSON events are unchanged.
+The tracker examines only the last successfully written byte.
+LF starts a fresh line; bare CR does not. It does not parse terminal operations,
+so placement remains best-effort for cursor movement and incomplete sequences.
+
 `conforward console node01` adds escape handling (`~.` detach, `~B`
 break, `~m` ro/rw, `~?` help, `~w` who, `~F` takeover), a scrollback replay option and
 structured error messages. As in ssh, an escape is recognized only
@@ -1238,8 +1246,13 @@ metrics:
 ## Profiling and benchmarks
 
 - Benchmarks: ring write and read, file sink throughput, Kafka batching,
-  authz evaluation over large nodesets. Kafka integration tests use the
-  `apache/kafka` image in podman.
+  authz evaluation over large nodesets, and notice line tracking. Kafka
+  integration tests use the `apache/kafka` image in podman.
+- Last-byte notice tracking on 2026-12-23, linux/amd64, go1.27.5, an Intel Core
+  Ultra X7 358H. The tracker took 0.47–0.49 ns per write with zero allocations,
+  independent of payload size. Coordinated partial-line notices took 72.91 ns
+  non-raw and 107.9 ns raw; direct notices took 52.68 ns and 97.23 ns. Values
+  are medians of three runs.
 - Fleet scale tests: `CONFORWARD_SCALE_NODES=N` runs the mock fleet
   against the real daemon on loopback, one 127.x.y.z address per node. The
   mock generator writes sequence-numbered lines (`node seq=N`), so tests

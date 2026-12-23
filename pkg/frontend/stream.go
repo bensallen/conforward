@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/bensallen/conforward/internal/termline"
 	"github.com/bensallen/conforward/pkg/wire"
 )
 
@@ -23,7 +24,8 @@ const (
 
 // stream is a channel's output side. x/crypto channels must not be
 // written from several goroutines at once. Stdout writes go through
-// Write, and stderr is written only by the event goroutine.
+// Write, and stderr is written only by the event goroutine. Stock PTY
+// streams serialize the actual writes to preserve notice line boundaries.
 type stream struct {
 	ch  ssh.Channel
 	lib bool // JSON events for the library; text for stock ssh
@@ -48,6 +50,9 @@ type stream struct {
 	done   chan struct{} // closed when writeEvents returns
 	exited chan struct{} // closed when exit returns
 	once   sync.Once
+
+	writeMu sync.Mutex
+	line    termline.Tracker
 }
 
 func (c *conn) newStream(ch ssh.Channel, lib, pty bool) *stream {
@@ -75,7 +80,18 @@ func (st *stream) Write(p []byte) (int, error) {
 		st.batch++
 		st.flushing = true
 		st.outMu.Unlock()
-		_, err := st.ch.Write(b)
+		var err error
+		if !st.lib && st.pty {
+			st.writeMu.Lock()
+			var n int
+			n, err = st.ch.Write(b)
+			if n > 0 {
+				st.line.Write(b[:n])
+			}
+			st.writeMu.Unlock()
+		} else {
+			_, err = st.ch.Write(b)
+		}
 		st.outMu.Lock()
 		st.flushing = false
 		st.written++
@@ -142,10 +158,35 @@ func (st *stream) writeEvents() {
 				return
 			}
 		}
+		if !st.lib && st.pty {
+			if err := st.notice(stderr, e); err != nil {
+				return
+			}
+			continue
+		}
 		if _, err := io.WriteString(stderr, st.format(e)); err != nil {
 			return
 		}
 	}
+}
+
+// notice writes one stock PTY event without sharing a console line. It is
+// called only for stock PTY streams, so both the prefix and format use CRLF.
+func (st *stream) notice(stderr io.Writer, e wire.Event) error {
+	text := st.format(e)
+	st.writeMu.Lock()
+	defer st.writeMu.Unlock()
+	if !st.line.Fresh() {
+		const nl = "\r\n"
+		if n, _ := io.WriteString(stderr, nl); n > 0 {
+			st.line.Write([]byte(nl)[:n])
+		}
+	}
+	n, err := io.WriteString(stderr, text)
+	if n > 0 {
+		st.line.Write([]byte(text)[:n])
+	}
+	return err
 }
 
 func (st *stream) format(e wire.Event) string {

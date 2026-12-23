@@ -67,6 +67,21 @@ func terminalOutput(w io.Writer) bool {
 	return ok && term.IsTerminal(int(f.Fd()))
 }
 
+// sameTerminal reports whether both writers name the same terminal display.
+func sameTerminal(a, b io.Writer) bool {
+	fa, aok := a.(*os.File)
+	fb, bok := b.(*os.File)
+	if !aok || !bok || !terminalOutput(fa) || !terminalOutput(fb) {
+		return false
+	}
+	as, err := fa.Stat()
+	if err != nil {
+		return false
+	}
+	bs, err := fb.Stat()
+	return err == nil && os.SameFile(as, bs)
+}
+
 func (t *tty) MakeRaw() (func(), error) {
 	fd := int(t.stdin.Fd())
 	if !term.IsTerminal(fd) {

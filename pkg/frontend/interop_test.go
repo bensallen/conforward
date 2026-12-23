@@ -156,6 +156,11 @@ func TestOpenSSHAttach(t *testing.T) {
 		}
 	}
 	wait("replay", func() bool { return strings.Contains(out.String(), "login: ") })
+	wait("replay notice lines", func() bool {
+		s := out.String()
+		return strings.Contains(s, "login: \r\n[conforward]") &&
+			strings.Contains(s, "\r\n[conforward] node0001: end of replay\r\n")
+	})
 	wait("mode", func() bool { return strings.Contains(out.String(), "node0001: mode (rw)\r\n") })
 	con.write("live\r\n")
 	wait("live", func() bool { return strings.Contains(out.String(), "live\r\n") })

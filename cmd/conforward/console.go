@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"github.com/bensallen/conforward/internal/termline"
 	"github.com/bensallen/conforward/pkg/client"
 	"github.com/bensallen/conforward/pkg/wire"
 )
@@ -54,8 +55,34 @@ type consoleIO struct {
 	s   *client.Session
 	esc *escaper
 
-	mu  sync.Mutex // serializes stderr writes
-	raw atomic.Bool
+	mu          sync.Mutex // serializes console output and notices on a shared terminal
+	raw         atomic.Bool
+	coordinated bool
+	line        termline.Tracker
+}
+
+func newConsoleIO(a *app, c *client.Client, esc *escaper) *consoleIO {
+	return &consoleIO{a: a, c: c, esc: esc, coordinated: sameTerminal(a.stdout, a.stderr)}
+}
+
+// Write writes console output and records the successful bytes when notices
+// are coordinated.
+func (cio *consoleIO) Write(p []byte) (int, error) {
+	if !cio.coordinated {
+		return cio.a.stdout.Write(p)
+	}
+	cio.mu.Lock()
+	defer cio.mu.Unlock()
+	return cio.writeTracked(cio.a.stdout, p)
+}
+
+// writeTracked records actual writes. The caller holds cio.mu.
+func (cio *consoleIO) writeTracked(w io.Writer, p []byte) (int, error) {
+	n, err := w.Write(p)
+	if n > 0 && n <= len(p) {
+		cio.line.Write(p[:n])
+	}
+	return n, err
 }
 
 // msg prints a local message on stderr. In raw mode, it ends lines
@@ -63,6 +90,20 @@ type consoleIO struct {
 func (cio *consoleIO) msg(s string) {
 	cio.mu.Lock()
 	defer cio.mu.Unlock()
+	if cio.coordinated {
+		if !cio.line.Fresh() {
+			nl := "\n"
+			if cio.raw.Load() {
+				nl = "\r\n"
+			}
+			cio.writeTracked(cio.a.stderr, []byte(nl))
+		}
+		if cio.raw.Load() {
+			s = strings.ReplaceAll(s, "\n", "\r\n")
+		}
+		cio.writeTracked(cio.a.stderr, []byte(s))
+		return
+	}
 	if cio.raw.Load() {
 		s = strings.ReplaceAll(s, "\n", "\r\n")
 	}
@@ -70,7 +111,7 @@ func (cio *consoleIO) msg(s string) {
 }
 
 func (a *app) console(ctx context.Context, c *client.Client, node string, opt client.AttachOptions, esc *escaper) error {
-	cio := &consoleIO{a: a, c: c, esc: esc}
+	cio := newConsoleIO(a, c, esc)
 	opt.Events = func(e wire.Event) { cio.msg("[conforward] " + e.Text() + "\n") }
 	s, err := c.Attach(ctx, node, opt)
 	if err != nil {
@@ -95,7 +136,7 @@ func (a *app) console(ctx context.Context, c *client.Client, node string, opt cl
 	}
 	go cio.input(ctx)
 	// io.Copy returns at the end of the session, or when stdout fails.
-	_, copyErr := io.Copy(a.stdout, s)
+	_, copyErr := io.Copy(cio, s)
 	if copyErr != nil {
 		s.Close()
 	}
