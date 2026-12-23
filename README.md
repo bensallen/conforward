@@ -456,11 +456,6 @@ ssh conforward ro node0001
 ssh conforward 'tail -n 200 node[0001-0004]'
 ```
 
-On a shared interactive terminal, `[conforward]` notices start on a fresh
-line. Notices wait while a terminal operation is incomplete. Native redirected
-output and separate output streams are unchanged. Stock SSH coordinates only
-PTY streams.
-
 ### Tail and search
 
 ```sh

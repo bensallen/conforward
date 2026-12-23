@@ -11,7 +11,6 @@ import (
 
 	"github.com/spf13/pflag"
 
-	"github.com/bensallen/conforward/internal/termline"
 	"github.com/bensallen/conforward/pkg/client"
 	"github.com/bensallen/conforward/pkg/wire"
 )
@@ -55,25 +54,8 @@ type consoleIO struct {
 	s   *client.Session
 	esc *escaper
 
-	mu   sync.Mutex // serializes local state and uncoordinated stderr writes
-	raw  atomic.Bool
-	term *termline.Coordinator
-}
-
-func newConsoleIO(a *app, c *client.Client, esc *escaper) *consoleIO {
-	cio := &consoleIO{a: a, c: c, esc: esc}
-	if sameTerminal(a.stdout, a.stderr) {
-		cio.term = termline.New(a.stdout, a.stderr, cio.raw.Load)
-	}
-	return cio
-}
-
-// Write writes console output and tracks it when notices are coordinated.
-func (cio *consoleIO) Write(p []byte) (int, error) {
-	if cio.term != nil {
-		return cio.term.Write(p)
-	}
-	return cio.a.stdout.Write(p)
+	mu  sync.Mutex // serializes stderr writes
+	raw atomic.Bool
 }
 
 // msg prints a local message on stderr. In raw mode, it ends lines
@@ -81,25 +63,14 @@ func (cio *consoleIO) Write(p []byte) (int, error) {
 func (cio *consoleIO) msg(s string) {
 	cio.mu.Lock()
 	defer cio.mu.Unlock()
-	if cio.term != nil {
-		_ = cio.term.Message(s)
-		return
-	}
 	if cio.raw.Load() {
 		s = strings.ReplaceAll(s, "\n", "\r\n")
 	}
 	fmt.Fprint(cio.a.stderr, s)
 }
 
-func (cio *consoleIO) close() {
-	if cio.term != nil {
-		cio.term.Close()
-	}
-}
-
 func (a *app) console(ctx context.Context, c *client.Client, node string, opt client.AttachOptions, esc *escaper) error {
-	cio := newConsoleIO(a, c, esc)
-	defer cio.close()
+	cio := &consoleIO{a: a, c: c, esc: esc}
 	opt.Events = func(e wire.Event) { cio.msg("[conforward] " + e.Text() + "\n") }
 	s, err := c.Attach(ctx, node, opt)
 	if err != nil {
@@ -124,7 +95,7 @@ func (a *app) console(ctx context.Context, c *client.Client, node string, opt cl
 	}
 	go cio.input(ctx)
 	// io.Copy returns at the end of the session, or when stdout fails.
-	_, copyErr := io.Copy(cio, s)
+	_, copyErr := io.Copy(a.stdout, s)
 	if copyErr != nil {
 		s.Close()
 	}

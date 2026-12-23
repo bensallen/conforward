@@ -9,7 +9,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/bensallen/conforward/internal/termline"
 	"github.com/bensallen/conforward/pkg/wire"
 )
 
@@ -23,14 +22,13 @@ const (
 )
 
 // stream is a channel's output side. x/crypto channels must not be
-// written from several goroutines at once. Write batches stdout. The
-// optional coordinator serializes actual stdout and stderr writes.
+// written from several goroutines at once. Stdout writes go through
+// Write, and stderr is written only by the event goroutine.
 type stream struct {
-	ch   ssh.Channel
-	lib  bool // JSON events for the library; text for stock ssh
-	pty  bool
-	term *termline.Coordinator
-	now  func() time.Time
+	ch  ssh.Channel
+	lib bool // JSON events for the library; text for stock ssh
+	pty bool
+	now func() time.Time
 	// drain bounds waiting for a client that stopped reading.
 	drain time.Duration
 
@@ -56,9 +54,6 @@ func (c *conn) newStream(ch ssh.Channel, lib, pty bool) *stream {
 	st := &stream{ch: ch, lib: lib, pty: pty, now: c.srv.now, drain: c.srv.drainTimeout, events: make(chan wire.Event, eventQueue),
 		quit: make(chan struct{}), done: make(chan struct{}), exited: make(chan struct{}), batch: 1}
 	st.outCond.L = &st.outMu
-	if !lib && pty {
-		st.term = termline.New(ch, ch.Stderr(), func() bool { return st.pty })
-	}
 	go st.writeEvents()
 	return st
 }
@@ -80,12 +75,7 @@ func (st *stream) Write(p []byte) (int, error) {
 		st.batch++
 		st.flushing = true
 		st.outMu.Unlock()
-		var err error
-		if st.term != nil {
-			_, err = st.term.Write(b)
-		} else {
-			_, err = st.ch.Write(b)
-		}
+		_, err := st.ch.Write(b)
 		st.outMu.Lock()
 		st.flushing = false
 		st.written++
@@ -152,12 +142,6 @@ func (st *stream) writeEvents() {
 				return
 			}
 		}
-		if st.term != nil {
-			if err := st.term.Message(st.text(e, false)); err != nil {
-				return
-			}
-			continue
-		}
 		if _, err := io.WriteString(stderr, st.format(e)); err != nil {
 			return
 		}
@@ -169,12 +153,8 @@ func (st *stream) format(e wire.Event) string {
 		b, _ := json.Marshal(e)
 		return string(b) + "\n"
 	}
-	return st.text(e, st.pty)
-}
-
-func (st *stream) text(e wire.Event, raw bool) string {
 	nl := "\n"
-	if raw {
+	if st.pty {
 		nl = "\r\n"
 	}
 	return "[conforward] " + e.Text() + nl
@@ -203,9 +183,6 @@ func (st *stream) exit(err error) {
 		select {
 		case <-st.done:
 		case <-time.After(st.drain):
-		}
-		if st.term != nil {
-			st.term.Close()
 		}
 		st.ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(code)}))
 		st.ch.Close()
