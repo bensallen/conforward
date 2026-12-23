@@ -838,6 +838,15 @@ control strings at EOF. Pipe and file output is byte-for-byte unchanged.
 `--raw` disables the check. Interactive `console` keeps raw terminal I/O,
 so a live host can negotiate with the user's terminal.
 
+On a shared interactive terminal, `[conforward]` notices start on a fresh line.
+The native client coordinates only when stdout and stderr identify the same
+terminal. Stock SSH coordinates only PTY streams and cannot detect client-side
+redirection of those streams. Other streams and JSON events are unchanged.
+SGR styling preserves line state; other terminal operations
+conservatively force a protective newline. Up to 16 notices wait for an
+incomplete operation. Saturation drops new notices, and session close drops
+pending notices rather than splitting a terminal operation.
+
 `conforward console node01` adds escape handling (`~.` detach, `~B`
 break, `~m` ro/rw, `~?` help, `~w` who, `~F` takeover), a scrollback replay option and
 structured error messages. As in ssh, an escape is recognized only
@@ -1238,8 +1247,22 @@ metrics:
 ## Profiling and benchmarks
 
 - Benchmarks: ring write and read, file sink throughput, Kafka batching,
-  authz evaluation over large nodesets. Kafka integration tests use the
-  `apache/kafka` image in podman.
+  authz evaluation over large nodesets, and terminal notice coordination.
+  Kafka integration tests use the `apache/kafka` image in podman.
+- Terminal coordination results on 2026-12-23, linux/amd64, go1.27.5, an
+  Intel Core Ultra X7 358H. Each operation writes one approximately 64 KiB
+  payload. Values are medians of three runs. The sink measures wrapper cost,
+  not terminal-device throughput.
+
+  | Payload | Native direct | Native coordinated | Stock non-PTY | Stock PTY |
+  |---------|---------------|--------------------|---------------|-----------|
+  | plain | 2.75 ns | 45.57 µs | 871.6 ns | 42.03 µs |
+  | SGR | 2.70 ns | 50.31 µs | 866.6 ns | 51.27 µs |
+  | terminal probe | 2.64 ns | 68.81 µs | 866.0 ns | 68.08 µs |
+
+  Coordinated notices took 75.88–170 ns with 48–152 B and 1–4 allocations.
+  Direct notices took 44.16–97.79 ns with 16–72 B and 1–3 allocations. The
+  ranges cover raw mode and partial-line cases.
 - Fleet scale tests: `CONFORWARD_SCALE_NODES=N` runs the mock fleet
   against the real daemon on loopback, one 127.x.y.z address per node. The
   mock generator writes sequence-numbered lines (`node seq=N`), so tests
