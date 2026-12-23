@@ -108,11 +108,23 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: ${{ env.GO_VERSION }}
-      - name: Install zig from the official release
+      - name: Install zig from community mirrors
         run: |
-          curl --fail --silent --show-error --location \
-            https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz \
-            --output "$RUNNER_TEMP/zig.tar.xz"
+          downloaded=
+          for mirror in \
+            https://pkg.earth/zig \
+            https://pkg.hexops.org/zig \
+            https://ziglang.org/download/0.17.1; do
+            echo "Downloading Zig from $mirror"
+            if curl --fail --silent --show-error --location \
+              --connect-timeout 20 --speed-limit 1024 --speed-time 120 \
+              "$mirror/zig-x86_64-linux-0.17.1.tar.xz?source=conforward-github-actions" \
+              --output "$RUNNER_TEMP/zig.tar.xz"; then
+              downloaded=1
+              break
+            fi
+          done
+          test -n "$downloaded"
           echo '3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  '"$RUNNER_TEMP/zig.tar.xz" | sha256sum --check
           mkdir -p "$RUNNER_TEMP/zig"
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" --directory "$RUNNER_TEMP/zig" --strip-components=1
